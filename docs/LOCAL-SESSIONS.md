@@ -1,8 +1,8 @@
 # Sessões locais no card de atividade
 
-Implementação candidata 0.6.4, ainda sem compilação ou teste Windows. A admissão de jobs Docker do host está suspensa por manutenção DEV; o DM Pulse 0.6.3 homologado continua em uso. Os testes anteriores não validam esta mudança.
+O catálogo de sessões integra a instalação Anton **0.7.0** em uso. A evolução **0.7.1** foi compilada, mas ainda não foi ativada nem homologada visualmente. As evidências e limites estão em [0.7.0](VALIDATION-0.7.0.md) e [candidata 0.7.1](VALIDATION-0.7.1.md). O launcher compartilhado e as admissões estão congelados para a coordenação; não iniciar novos jobs por este documento.
 
-O painel inicial passa a apresentar sessões, estado observado, filtros por aplicativo e paginação. O feed explícito de tarefas `activity.json` permanece compatível. As sessões são descobertas somente quando a opção **Início → Sessões locais de programação** estiver ligada e o painel inicial estiver aberto. Perfis antigos e instalações novas mantêm a descoberta desligada. Desligar a opção limpa o catálogo, o filtro e a página; respostas atrasadas de uma leitura não o reativam.
+O painel apresenta sessões, estado observado, filtro por aplicativo e paginação. O feed explícito de tarefas `activity.json` permanece compatível. As sessões são descobertas somente quando a opção **IA → Sessões locais de programação** estiver ligada e o painel estiver aberto. A descoberta é desligada por padrão nas instalações novas; preferências existentes são preservadas. Desligar a opção limpa o catálogo, o filtro e a página; respostas atrasadas de uma leitura não o reativam.
 
 Após a candidata ser homologada, a opção equivalente no perfil será:
 
@@ -35,9 +35,9 @@ Sem dependências adicionais, serviço, tarefa agendada, API de modelo ou tráfe
 
 Faixas limitadas de JSONL Codex/Claude são lidas para extrair campos permitidos; campos de mensagens, prompts, raciocínio e ferramentas são ignorados pelo parser. Não há exportação ou persistência desse conteúdo. O Antigravity usa nomes/horários: corpos de bancos, transcripts e artefatos não são abertos. Diretórios/arquivos redirecionados são recusados. Rótulos são texto simples e nunca viram comandos ou destinos. Não publicar índices, IDs, títulos reais ou screenshots privados em fixtures ou commits.
 
-## Referência chamada “Habbit”
+## Referência Habblaud
 
-O nome exato ainda depende do link do usuário. [Habit da Retriever](https://github.com/rtrvr-ai/habit), revisão `501ee00972ff5b64748b88531e1e5f3a310d2d68`, descobre históricos para avaliação; isso não comprova trabalho ao vivo. [Habblaud](https://github.com/marmottajr/habblaud), revisão `9d54caae43afc87b6f7f3c67cf92a5c82fe5beef`, corresponde melhor ao comportamento descrito: combina rollouts, nomes, presença e hooks opcionais.
+O usuário esclareceu que a referência é [Habblaud](https://github.com/marmottajr/habblaud), pesquisado na revisão `9d54caae43afc87b6f7f3c67cf92a5c82fe5beef`. A comparação histórica usou sua combinação de metadados de rollouts, nomes, presença e hooks opcionais; não constitui integração nem prova de execução no Anton.
 
 O [probe Windows do Habblaud](https://github.com/marmottajr/habblaud/blob/9d54caae43afc87b6f7f3c67cf92a5c82fe5beef/server/sources/codex/locks.ts) tenta ler um byte da trava existente. Violação de lock indica ocupada; nunca é necessário adquirir, apagar ou alterar a trava. Nosso código é próprio e conserva as licenças do fork; nenhum desses produtos foi instalado ou incorporado.
 

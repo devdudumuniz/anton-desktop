@@ -1,4 +1,4 @@
-//! The pill's main panel, including real system resources and explicitly published work.
+//! Team-wide checklist, proposals and recorded council decisions. Sessions are destinations, not tabs.
 use super::bar::{load_color, percent, utc};
 use crate::state::*;
 use crate::ui::*;
@@ -9,7 +9,6 @@ use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
 pub const RESOURCES: f32 = 100.0;
-const ACTIVITY: f32 = 240.0;
 const ACTIVITY_ROW: f32 = 42.0;
 const ACTIVITY_ROWS: usize = 3;
 
@@ -28,19 +27,35 @@ pub fn draw(ui: &mut Ui) {
     ui.right(&time, head.cut_right(width), 27.0, 600, c.text);
     ui.text(smooth_core::APP, rect(head.x, head.y + 1.0, head.w, 26.0), 20.0, 600, c.text);
     ui.text("Agentes e equipe digital", rect(head.x, head.y + 28.0, head.w, 18.0), 12.0, 400, c.dim);
+    ui.segments(a.cut_top(32.0), &[
+        ("Tarefas".into(), st.home_tab == HomeTab::Tasks, Act::HomeTab(HomeTab::Tasks)),
+        ("Ideias".into(), st.home_tab == HomeTab::Ideas, Act::HomeTab(HomeTab::Ideas)),
+        ("Conselho".into(), st.home_tab == HomeTab::Council, Act::HomeTab(HomeTab::Council)),
+    ]);
+    a.cut_top(10.0);
+    if a.h < 500.0 {
+        ui.out.body = Some((a, 600.0));
+    } else {
+        content(ui, a);
+    }
+}
+
+fn content(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
     let controls = a.cut_bottom(142.0_f32.min(a.h * 0.45));
     a.cut_bottom(10.0);
     let sessions = st.cfg.home.sessions || st.cfg.home.activity;
-    if sessions && a.h < 400.0 {
-        ui.segments(a.cut_top(28.0), &[
-            ("Sessões".into(), !st.home_tasks, Act::HomeTasks(false)),
-            ("Tarefas".into(), st.home_tasks, Act::HomeTasks(true)),
-        ]);
-        a.cut_top(8.0);
-        if st.home_tasks { team_tasks(ui, a); } else { activity(ui, a); }
-    } else {
-        if sessions { activity(ui, a.cut_top(ACTIVITY)); a.cut_top(10.0); }
-        if a.h >= 136.0 { team_tasks(ui, a); }
+    match st.home_tab {
+        HomeTab::Tasks if sessions && st.home_sessions && a.h >= 300.0 => {
+            let destinations = a.cut_bottom(140.0);
+            a.cut_bottom(10.0);
+            team_tasks(ui, a);
+            activity(ui, destinations);
+        }
+        HomeTab::Tasks if sessions && st.home_sessions => activity(ui, a),
+        HomeTab::Tasks => team_tasks(ui, a),
+        HomeTab::Ideas => ideas(ui, a),
+        HomeTab::Council => council(ui, a),
     }
     command(ui, controls);
 }
@@ -52,30 +67,45 @@ fn team_tasks(ui: &mut Ui, r: Rect) {
     let mut a = r.inset(12.0, 10.0);
     let mut head = a.cut_top(26.0);
     ui.icon_button(head.cut_right(28.0), g::DOWNLOAD, "Exportar todo.md", Act::ExportTeamTasks);
-    ui.icon_button(head.cut_right(28.0), g::FILE, "Ver todo.md", Act::OpenTeamTasks);
-    ui.text("Tarefas da equipe", head, 13.0, 600, c.text);
+    ui.text("Checklist da equipe digital", head, 13.0, 600, c.text);
     let done = st.team.tasks.iter().filter(|t| t.status == Status::Completed).count();
     let pending = st.team.tasks.len() - done;
-    ui.segments(a.cut_top(28.0), &[
-        (format!("Pendentes {pending}"), !st.team_completed, Act::TeamCompleted(false)),
-        (format!("Concluídas {done}"), st.team_completed, Act::TeamCompleted(true)),
-    ]);
+    let mut summary = a.cut_top(28.0);
+    let filter = summary.cut_right(132.0);
+    ui.text(&format!("{pending} pendentes · {done} concluídas"), summary, 11.0, 400, c.dim);
+    ui.button(filter, Some(g::DOWN), if st.team_completed { "Concluídas" } else { "Pendentes" }, Kind::Quiet, Act::Open(What::Menu(Menu::TeamStatus)));
     a.cut_top(6.0);
     let mut footer = a.cut_bottom(20.0);
+    if st.cfg.ai.team_tasks && a.h >= 90.0 {
+        let mut add = a.cut_bottom(32.0);
+        let button = add.cut_right(34.0);
+        add.cut_right(6.0);
+        ui.field(add, Field::TeamTitle, "Adicionar correção ou tarefa definida…", None, 11.0);
+        ui.icon_button(button, g::ADD, "Adicionar à checklist", Act::TeamCreate);
+        a.cut_bottom(6.0);
+    }
     let tasks: Vec<_> = st.team.tasks.iter().filter(|t| (t.status == Status::Completed) == st.team_completed).collect();
     if tasks.is_empty() {
         let hint = if !st.cfg.ai.team_tasks { "Ative Tarefas da equipe em IA" } else if !st.team.note.is_empty() { &st.team.note } else { "Nenhuma tarefa publicada nesta lista" };
-        ui.empty(a, g::TODO, "Tarefas publicadas pelos agentes", hint);
+        ui.empty(a, g::TODO, "Checklist geral da equipe", hint);
         return;
     }
     let capacity = ((a.h / 44.0).floor() as usize).max(1);
-    if a.h < 44.0 { ui.text("Abra todo.md para consultar a lista", a, 11.0, 400, c.dim); return; }
+    if a.h < 44.0 { return; }
     let pages = tasks.len().div_ceil(capacity);
     let page = st.team_page.min(pages - 1);
     for task in tasks.iter().skip(page * capacity).take(capacity) {
-        let row = a.cut_top(44.0);
+        let mut row = a.cut_top(44.0);
         if st.team_task.as_ref() == Some(&task.id) { ui.p.fill(row, 8.0, c.accent.alpha(0.1)); }
         let ink = match task.status { Status::Completed => c.good, Status::Running => c.accent, Status::Blocked => c.warn, Status::Pending => c.dim };
+        let check = row.cut_left(24.0).center(15.0, 15.0);
+        ui.p.stroke(check, 4.0, 1.2, ink);
+        if task.status == Status::Completed { ui.p.icon(g::CHECK, check, 12.0, ink); }
+        if task.id.starts_with("manual-") && task.agent == "Usuário" {
+            let hit = ui.spot(check.inset(-3.0, -3.0), &format!("Marcar tarefa: {}", task.title), 5.0, Act::TeamToggle(task.id.clone()));
+            hit.role = Role::Toggle(task.status == Status::Completed);
+            hit.tip = Some("Checklist marcada por você; não confirma execução de um agente".into());
+        }
         let badge_w = ui.p.measure(task.status.label(), 10.0, 600) + 12.0;
         let badge = rect(row.right() - badge_w, row.y + 1.0, badge_w, 19.0);
         ui.p.fill(badge, 7.0, ink.alpha(0.13));
@@ -90,7 +120,97 @@ fn team_tasks(ui: &mut Ui, r: Rect) {
         ui.icon_button(footer.cut_right(24.0), g::LEFT, tr("Previous page"), Act::TeamPage(-1, capacity));
         ui.right(&format!("{}/{}", page + 1, pages), footer.cut_right(40.0), 10.0, 400, c.dim);
     }
-    ui.text("Conclusões e pendências explícitas · todo.md", footer, 10.0, 400, c.faint);
+    ui.text("Todos os agentes e projetos · tarefas publicadas", footer, 9.5, 400, c.faint);
+}
+
+fn ideas(ui: &mut Ui, r: Rect) {
+    use smooth_core::council::Kind as ProposalKind;
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let mut a = r.inset(12.0, 10.0);
+    ui.text("Novas ideias e projetos", a.cut_top(24.0), 13.0, 600, c.text);
+    ui.text("Propostas precisam de análise; correções seguem direto.", a.cut_top(21.0), 11.0, 400, c.dim);
+    ui.field(a.cut_top(34.0), Field::IdeaTitle, "Qual problema ou oportunidade você quer avaliar?", Some(g::ADD), 11.5);
+    a.cut_top(6.0);
+    let buttons = a.cut_top(29.0).columns(2, 6.0);
+    ui.button(buttons[0], None, "Registrar ideia", Kind::Normal, Act::IdeaCreate(ProposalKind::Idea));
+    ui.button(buttons[1], None, "Propor projeto", Kind::Normal, Act::IdeaCreate(ProposalKind::Project));
+    a.cut_top(10.0);
+    let mut footer = a.cut_bottom(20.0);
+    if st.council.proposals.is_empty() {
+        ui.empty(a, g::BOLT, "Nenhuma proposta registrada", "As ideias ainda não são tarefas aprovadas.");
+    } else {
+        let capacity = ((a.h / 46.0).floor() as usize).max(1);
+        let pages = st.council.proposals.len().div_ceil(capacity);
+        let page = st.council_page.min(pages - 1);
+        for proposal in st.council.proposals.iter().rev().skip(page * capacity).take(capacity) {
+            let row = a.cut_top(46.0);
+            ui.text(&proposal.title, rect(row.x + 3.0, row.y, row.w - 6.0, 23.0), 12.0, 600, c.text);
+            ui.text(&format!("{} · {} · {} pareceres", proposal.kind.label(), proposal.status.label(), proposal.reviews.len()), rect(row.x + 3.0, row.y + 23.0, row.w - 6.0, 18.0), 10.5, 400, c.dim);
+            ui.spot(row, &proposal.title, 8.0, Act::IdeaSelect(proposal.id.clone())).tip = Some("Ver avaliação no Conselho".into());
+        }
+        if pages > 1 {
+            ui.icon_button(footer.cut_right(24.0), g::RIGHT, tr("Next page"), Act::CouncilPage(1, capacity));
+            ui.icon_button(footer.cut_right(24.0), g::LEFT, tr("Previous page"), Act::CouncilPage(-1, capacity));
+            ui.right(&format!("{}/{}", page + 1, pages), footer.cut_right(40.0), 10.0, 400, c.dim);
+        }
+    }
+    ui.text(if st.council_error.is_empty() { "Selecione uma proposta para abrir o Conselho" } else { &st.council_error }, footer, 10.0, 400, c.dim);
+}
+
+fn council(ui: &mut Ui, r: Rect) {
+    use smooth_core::council::Choice;
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let mut a = r.inset(12.0, 10.0);
+    let mut head = a.cut_top(26.0);
+    ui.icon_button(head.cut_right(28.0), g::REFRESH, "Atualizar pareceres publicados", Act::CouncilRefresh);
+    ui.text("Conselho da equipe digital", head, 13.0, 600, c.text);
+    let proposal = st.council_selected.as_ref().and_then(|id| st.council.proposals.iter().find(|p| &p.id == id));
+    let Some(proposal) = proposal else {
+        ui.empty(a, g::PERSON, "Escolha uma ideia para avaliar", if st.council_error.is_empty() { "Registre ou selecione uma proposta na aba Ideias." } else { &st.council_error });
+        return;
+    };
+    ui.text(&proposal.title, a.cut_top(25.0), 12.5, 600, c.text);
+    ui.text(&format!("{} · {} pareceres registrados", proposal.status.label(), proposal.reviews.len()), a.cut_top(20.0), 10.5, 400, c.dim);
+    let mut request = a.cut_top(30.0);
+    let action = request.cut_right(194.0);
+    if !proposal.status.is_final() { ui.button(action, Some(g::PERSON), "Solicitar parecer ao agente", Kind::Normal, Act::IdeaReview(proposal.id.clone())); }
+    ui.text("Destino escolhido abaixo", request, 10.0, 400, c.dim);
+    a.cut_top(8.0);
+    let mut decisions = a.cut_bottom(112.0_f32.min(a.h * 0.5));
+    a.cut_bottom(8.0);
+    if proposal.reviews.is_empty() {
+        ui.empty(a, g::INFO, "Aguardando avaliação real", "Nenhum agente respondeu. Sem parecer ou consenso inventado.");
+    } else {
+        let mut pagination = a.cut_bottom(22.0);
+        let capacity = ((a.h / 62.0).floor() as usize).max(1);
+        let pages = proposal.reviews.len().div_ceil(capacity);
+        let page = st.council_review_page.min(pages - 1);
+        for review in proposal.reviews.iter().rev().skip(page * capacity).take(capacity) {
+            let row = a.cut_top(62.0);
+            ui.text(&format!("{} · {}", review.author, review.verdict.label()), rect(row.x, row.y, row.w, 20.0), 11.5, 600, c.text);
+            ui.text(&review.rationale, rect(row.x, row.y + 20.0, row.w, 19.0), 10.5, 400, c.dim);
+            ui.text(&review.evidence, rect(row.x, row.y + 39.0, row.w, 18.0), 10.0, 400, c.faint);
+            ui.spot(row, &review.author, 7.0, Act::None).tip = Some(format!("{}\nEvidência: {}\nReferência: {}", review.rationale, review.evidence, review.reference));
+        }
+        if pages > 1 {
+            ui.icon_button(pagination.cut_right(24.0), g::RIGHT, tr("Next page"), Act::CouncilReviewPage(1, capacity));
+            ui.icon_button(pagination.cut_right(24.0), g::LEFT, tr("Previous page"), Act::CouncilReviewPage(-1, capacity));
+            ui.right(&format!("{}/{}", page + 1, pages), pagination.cut_right(40.0), 10.0, 400, c.dim);
+        }
+    }
+    let note = if !st.council_error.is_empty() { st.council_error.clone() }
+        else if let Some(decision) = proposal.decisions.last() { format!("Decisão de {}: {}", decision.author, decision.rationale) }
+        else { "Aprovar ou rejeitar exige parecer registrado e decisão sua.".into() };
+    ui.text(&note, decisions.cut_top(22.0), 10.0, 400, c.dim);
+    ui.field(decisions.cut_top(31.0), Field::CouncilReason, "Sua justificativa para a decisão…", None, 11.0);
+    decisions.cut_top(6.0);
+    let buttons = decisions.cut_top(29.0).columns(3, 6.0);
+    for (cell, label, choice) in [(buttons[0], "Aprovar", Choice::Approve), (buttons[1], "Rejeitar", Choice::Reject), (buttons[2], "Adiar", Choice::Defer)] {
+        if proposal.can_decide(choice) { ui.button(cell, None, label, Kind::Normal, Act::IdeaDecide(proposal.id.clone(), choice)); }
+        else { ui.center(label, cell, 11.0, 400, c.faint); }
+    }
 }
 
 fn command(ui: &mut Ui, r: Rect) {
@@ -103,7 +223,7 @@ fn command(ui: &mut Ui, r: Rect) {
     ui.icon_button(microphone, g::MIC, if st.cfg.ai.voice { "Desligar voz" } else { "Ativar voz local" }, Act::VoiceToggle);
     let target = st.agent_target.as_ref().and_then(|(p, id)| st.agent_sessions.sessions.iter().find(|s| s.provider == *p && &s.id == id));
     let label = target.map(|s| format!("{} · {}", s.provider.name(), &s.id[..8])).unwrap_or_else(|| "Selecione uma sessão para dar instruções".into());
-    ui.text(&label, head, 11.5, 600, c.text);
+    ui.button(head, Some(g::DOWN), &label, Kind::Quiet, Act::ToggleHomeSessions);
     let mut field = a.cut_top(32.0);
     let send = field.cut_right(66.0);
     field.cut_right(6.0);
@@ -169,14 +289,12 @@ fn activity(ui: &mut Ui, r: Rect) {
     ui.p.icon(g::CODE, head.cut_left(17.0), 14.0, c.dim);
     head.cut_left(7.0);
     ui.right(&total.to_string(), head.cut_right(34.0), 12.0, 600, c.dim);
-    ui.text(if st.cfg.home.sessions { "Sessões dos agentes" } else { tr("Activity") }, head, 13.0, 600, c.text);
     if st.cfg.home.sessions {
-        use smooth_core::sessions::Provider;
-        let choices = [(tr("All"), None), ("Codex", Some(Provider::Codex)), ("Claude", Some(Provider::Claude)), ("Antigravity", Some(Provider::Antigravity))];
-        let items: Vec<_> = choices.into_iter().map(|(name,p)| (name.to_owned(), st.activity_provider == p, Act::ActivityProvider(p))).collect();
-        ui.segments(a.cut_top(28.0), &items);
-        a.cut_top(6.0);
+        let filter = head.cut_right(140.0);
+        let label = st.activity_provider.map_or("Todos os agentes", |p| p.name());
+        ui.button(filter, Some(g::DOWN), label, Kind::Quiet, Act::Open(What::Menu(Menu::ActivityProvider)));
     }
+    ui.text(if st.cfg.home.sessions { "Sessões dos agentes" } else { tr("Activity") }, head, 13.0, 600, c.text);
     if total == 0 {
         if st.cfg.home.sessions {
             ui.empty(a, g::CODE, tr("No local sessions found"), tr("Metadata only; refreshes while this panel is open"));
@@ -261,7 +379,7 @@ pub fn ago(st: &State, utc: i64) -> String {
     }
 }
 
-pub fn body(_ui: &mut Ui) {}
+pub fn body(ui: &mut Ui) { let area = ui.p.area(); content(ui, area); }
 
 /// Also used by the media widget outside the dedicated agent panel.
 pub(super) fn transport_keys(

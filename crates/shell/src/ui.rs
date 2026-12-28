@@ -165,11 +165,22 @@ pub struct Out {
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
+    /// Retained native particle visual; no frame clock or bitmap redraw loop.
+    pub orb: Option<OrbSpec>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+}
+
+#[derive(Clone, Copy)]
+pub struct OrbSpec {
+    pub rect: Rect,
+    pub mode: u8,
+    pub color: Color,
+    /// Real audio amplitude only. Zero until a capture/output engine reports it.
+    pub level: f32,
 }
 
 pub struct Ui<'a, 'p> {

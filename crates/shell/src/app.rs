@@ -527,7 +527,7 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
-        if home && (self.st.cfg.home.activity || self.st.cfg.home.sessions || self.st.cfg.ai.team_tasks) {
+        if home {
             if !self.waiting(Tick::Activity) {
                 self.after(Tick::Activity, 2000);
             }
@@ -602,10 +602,11 @@ impl App {
                 let _ = self.to.stats.send(ask);
             }
             Tick::Activity => {
+                if self.panel() == Some(&What::Home) { self.refresh_council(); }
                 if self.st.cfg.ai.team_tasks && self.panel() == Some(&What::Home) {
                     jobs::team(&self.link);
                 }
-                if (self.st.cfg.home.activity || self.st.cfg.home.sessions || self.st.cfg.ai.team_tasks) && self.panel() == Some(&What::Home) {
+                if self.panel() == Some(&What::Home) {
                     if self.st.cfg.home.activity { jobs::activity(&self.link); }
                     if self.st.cfg.home.sessions { jobs::sessions(&self.link); }
                     // A feed can expire without its file changing.
@@ -1079,17 +1080,16 @@ impl App {
             }
             Msg::Team(board) => {
                 if st.cfg.ai.team_tasks {
-                    let changed = st.team.tasks != board.tasks;
                     if let Some(id) = &st.team_task {
-                        let route = board.tasks.iter().find(|t| &t.id == id).and_then(|t| t.provider.zip(t.session_id.clone()));
-                        if route != st.agent_target {
+                        let task = board.tasks.iter().find(|t| &t.id == id);
+                        let route = task.and_then(|t| t.provider.zip(t.session_id.clone()));
+                        if task.is_none() || route.is_some() && route != st.agent_target {
                             st.team_task = None;
                             st.agent_target = None;
                             st.command_status = "O destino da tarefa mudou. Selecione-a novamente.".into();
                         }
                     }
                     st.team = board;
-                    if changed && !st.team.tasks.is_empty() { jobs::export_team(&self.link, st.team.clone()); }
                 }
                 self.dirty |= topic::ACTIVITY;
             }
@@ -1100,8 +1100,25 @@ impl App {
                 };
                 self.dirty |= topic::ACTIVITY;
             }
+            Msg::Council(generation, result) => {
+                if generation != st.council_generation { return; }
+                match result {
+                    Ok(board) => { st.council = board; }
+                    Err(error) => st.council_error = error,
+                }
+                self.dirty |= topic::ACTIVITY;
+            }
             Msg::AgentDelivery(provider, id, result) => {
                 st.command_pending = false;
+                if let Some((proposal, expected_provider, expected_id)) = st.council_request.take() {
+                    if provider == expected_provider && id == expected_id && matches!(&result, os::agent_control::Delivery::Delivered { .. }) {
+                        match os::council::request_review(&proposal) {
+                            Ok(board) => { st.council_generation = st.council_generation.wrapping_add(1); st.council = board; },
+                            Err(error) => st.council_error = error,
+                        }
+                    }
+                }
+                st.voice_orb_mode = if matches!(&result, os::agent_control::Delivery::Delivered { .. }) { if st.voice_listening { 1 } else { 0 } } else { 6 };
                 st.command_status = match result {
                     os::agent_control::Delivery::Delivered { steered, .. } => if steered { "Instrução entregue ao turno em andamento" } else { "Instrução entregue à sessão" }.into(),
                     os::agent_control::Delivery::Unsupported(reason) => reason.into(),
@@ -1115,9 +1132,10 @@ impl App {
                 if self.voice_restart && !matches!(&event, os::voice::VoiceEvent::Stopped) { return; }
                 if !st.cfg.ai.voice && !matches!(&event, os::voice::VoiceEvent::Stopped) { return; }
                 match event {
-                    os::voice::VoiceEvent::Listening => { st.voice_listening = true; st.voice_status = format!("Ouvindo · diga {}", st.cfg.ai.wake_word); }
+                    os::voice::VoiceEvent::Listening => { st.voice_listening = true; st.voice_orb_mode = 1; st.voice_status = format!("Ouvindo · diga {}", st.cfg.ai.wake_word); }
                     os::voice::VoiceEvent::Stopped => {
                         st.voice_listening = false;
+                        if st.voice_orb_mode != 6 { st.voice_orb_mode = 0; }
                         if st.voice_status.starts_with("Ouvindo") || st.voice_status.starts_with("Iniciando") || st.voice_status == "Fala reconhecida" {
                             st.voice_status = "Microfone desligado".into();
                         }
@@ -1126,12 +1144,13 @@ impl App {
                         self.voice_restart = false;
                         if restart { self.sync_voice(); }
                     }
-                    os::voice::VoiceEvent::Error(error) => { st.voice_listening = false; st.voice_status = error; }
+                    os::voice::VoiceEvent::Error(error) => { st.voice_listening = false; st.voice_orb_mode = 6; st.voice_status = error; }
                     os::voice::VoiceEvent::Transcript(text) => {
                         let mut draft = TextBox::default();
                         draft.insert(&text);
                         st.drafts.insert(Field::AgentCommand, draft);
                         st.voice_status = "Fala reconhecida".into();
+                        st.voice_orb_mode = 2;
                         if st.cfg.ai.voice_send { self.send_agent_command(None); }
                     }
                 }
@@ -1844,9 +1863,7 @@ impl App {
                 if self.st.cfg.home.resources {
                     self.later(Tick::Stats, 0);
                 }
-                if self.st.cfg.home.activity || self.st.cfg.home.sessions || self.st.cfg.ai.team_tasks {
-                    self.later(Tick::Activity, 0);
-                }
+                self.later(Tick::Activity, 0);
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);

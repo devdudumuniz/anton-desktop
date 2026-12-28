@@ -27,8 +27,41 @@ pub struct At {
 }
 
 impl App {
+    pub fn refresh_council(&mut self) {
+        self.st.council_generation = self.st.council_generation.wrapping_add(1);
+        jobs::council(&self.link, self.st.council_generation);
+    }
+    fn create_idea(&mut self, kind: smooth_core::council::Kind) {
+        let title = self.st.draft(Field::IdeaTitle).trim().to_string();
+        match smooth_platform::council::create(&title, kind) {
+            Ok(board) => {
+                self.st.council_generation = self.st.council_generation.wrapping_add(1);
+                self.st.council_selected = board.proposals.last().map(|p| p.id.clone());
+                self.st.council = board;
+                self.st.council_error.clear();
+                self.st.drafts.insert(Field::IdeaTitle, TextBox::default());
+                self.st.command_status = "Proposta registrada. Ainda precisa de avaliação da equipe.".into();
+            }
+            Err(error) => self.st.council_error = error,
+        }
+        self.dirty |= topic::ACTIVITY | topic::EDIT;
+    }
+    fn create_team_task(&mut self) {
+        if !self.st.cfg.ai.team_tasks { self.st.command_status = "Ative a checklist da equipe no menu IA".into(); self.dirty |= topic::ACTIVITY; return; }
+        let title = self.st.draft(Field::TeamTitle).trim().to_string();
+        match smooth_platform::team::manual_create(&title) {
+            Ok(_) => {
+                self.st.drafts.insert(Field::TeamTitle, TextBox::default());
+                self.st.command_status = "Tarefa adicionada à checklist geral, sem iniciar execução.".into();
+                jobs::team(&self.link);
+            }
+            Err(error) => self.st.command_status = error,
+        }
+        self.dirty |= topic::ACTIVITY | topic::EDIT;
+    }
     pub fn sync_voice(&mut self) {
         self.st.voice_listening = false;
+        self.st.voice_orb_mode = 0;
         if let Some(listener) = &self.voice {
             self.voice_restart = self.st.cfg.ai.voice;
             listener.stop();
@@ -45,7 +78,7 @@ impl App {
         let post = std::sync::Arc::new(move |event| link.send(crate::jobs::Msg::Voice(generation, event)));
         match smooth_platform::voice::start(self.st.cfg.ai.wake_word.clone(), post) {
             Ok(listener) => self.voice = Some(listener),
-            Err(error) => self.st.voice_status = error,
+            Err(error) => { self.st.voice_status = error; self.st.voice_orb_mode = 6; },
         }
         self.dirty |= topic::ACTIVITY;
     }
@@ -53,8 +86,9 @@ impl App {
     pub fn send_agent_command(&mut self, preset: Option<&str>) {
         if self.st.command_pending { return; }
         if let Some(id) = &self.st.team_task {
-            let route = self.st.team.tasks.iter().find(|t| &t.id == id).and_then(|t| t.provider.zip(t.session_id.clone()));
-            if route.is_none() || route != self.st.agent_target {
+            let task = self.st.team.tasks.iter().find(|t| &t.id == id);
+            let route = task.and_then(|t| t.provider.zip(t.session_id.clone()));
+            if task.is_none() || route.is_some() && route != self.st.agent_target {
                 self.st.agent_target = None;
                 self.st.command_status = "Tarefa sem destino confirmado. Selecione-a novamente.".into();
                 self.dirty |= topic::ACTIVITY;
@@ -71,10 +105,11 @@ impl App {
                     self.st.command_status = "Escreva uma instrução de até 8 KiB".into();
                 } else {
                     let task = self.st.team_task.as_ref().and_then(|id| self.st.team.tasks.iter().find(|t| &t.id == id));
-                    let prompt = match task {
+                    let body = match task {
                         Some(task) => format!("Tarefa selecionada: {}\n\n{}", task.title, text),
                         None => text.to_owned(),
                     };
+                    let prompt = format!("Política da equipe digital: correções seguem imediatamente dentro das autorizações existentes. Novas ideias e projetos são propostas: avalie relevância, custos e riscos com a equipe e registre o parecer no Conselho do Anton antes de iniciar. Nunca invente decisão, entrega ou conclusão; peça confirmação para ações sensíveis.\n\n{body}");
                     self.st.command_pending = true;
                     self.st.command_status = "Aguardando confirmação do agente…".into();
                     jobs::agent_command(&self.link, self.st.cfg.ai.codex_cli.clone().into(), session, prompt);
@@ -200,21 +235,82 @@ impl App {
             Act::SelectAgentSession(provider, id) => {
                 if self.st.cfg.home.sessions && self.st.agent_sessions.sessions.iter().any(|s| s.provider == provider && s.id == id) {
                     self.st.agent_target = Some((provider, id));
-                    self.st.team_task = None;
+                    if self.st.team_task.as_ref().and_then(|id| self.st.team.tasks.iter().find(|t| &t.id == id)).is_some_and(|t| t.session_id.is_some()) { self.st.team_task = None; }
                     self.st.command_status.clear();
                     self.dirty |= topic::ACTIVITY;
                 }
             }
             Act::SelectTeamTask(id) => {
                 if let Some(task) = self.st.team.tasks.iter().find(|t| t.id == id) {
-                    self.st.agent_target = task.provider.zip(task.session_id.clone());
+                    if let Some(route) = task.provider.zip(task.session_id.clone()) { self.st.agent_target = Some(route); }
                     self.st.team_task = Some(id);
                     self.st.command_status.clear();
                     self.dirty |= topic::ACTIVITY;
                 }
             }
+            Act::TeamCreate => self.create_team_task(),
+            Act::TeamToggle(id) => {
+                match smooth_platform::team::manual_toggle(&id) {
+                    Ok(_) => { self.st.command_status = "Checklist atualizada por você; status dos agentes preservados.".into(); jobs::team(&self.link); }
+                    Err(error) => self.st.command_status = error,
+                }
+                self.dirty |= topic::ACTIVITY;
+            }
             Act::TeamCompleted(done) => { self.st.team_completed = done; self.st.team_page = 0; self.dirty |= topic::ACTIVITY; }
-            Act::HomeTasks(tasks) => { self.st.home_tasks = tasks; self.dirty |= topic::VIEW; }
+            Act::HomeTab(tab) => {
+                self.commit_field(); self.set_field(None);
+                self.st.home_tab = tab;
+                self.refresh_council();
+                self.dirty |= topic::VIEW;
+            }
+            Act::ToggleHomeSessions => {
+                self.st.home_tab = HomeTab::Tasks;
+                self.st.home_sessions ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::CouncilRefresh => { self.st.council_error.clear(); self.refresh_council(); },
+            Act::CouncilPage(delta, capacity) => {
+                let last = self.st.council.proposals.len().saturating_sub(1) / capacity.max(1);
+                self.st.council_page = if delta < 0 { self.st.council_page.saturating_sub(1) } else { self.st.council_page.saturating_add(1).min(last) };
+                self.dirty |= topic::ACTIVITY;
+            }
+            Act::CouncilReviewPage(delta, capacity) => {
+                let count = self.st.council_selected.as_ref().and_then(|id| self.st.council.proposals.iter().find(|p| &p.id == id)).map_or(0, |p| p.reviews.len());
+                let last = count.saturating_sub(1) / capacity.max(1);
+                self.st.council_review_page = if delta < 0 { self.st.council_review_page.saturating_sub(1) } else { self.st.council_review_page.saturating_add(1).min(last) };
+                self.dirty |= topic::ACTIVITY;
+            }
+            Act::IdeaCreate(kind) => self.create_idea(kind),
+            Act::IdeaSelect(id) => {
+                if self.st.council.proposals.iter().any(|p| p.id == id) {
+                    self.st.council_selected = Some(id);
+                    self.st.council_review_page = 0;
+                    self.st.team_task = None;
+                    self.st.home_tab = HomeTab::Council;
+                    self.st.drafts.insert(Field::CouncilReason, TextBox::default());
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::IdeaReview(id) => {
+                if self.st.command_pending { return; }
+                if let Some(proposal) = self.st.council.proposals.iter().find(|p| p.id == id) {
+                    if proposal.status.is_final() { self.st.command_status = "Esta proposta já tem decisão final.".into(); self.dirty |= topic::ACTIVITY; return; }
+                    let prompt = format!("Conselho da equipe digital — proposta {}: {}\nAvalie criticamente a relevância, benefício, custo, riscos e alternativas. Não trate a ideia como fato ou autorização para iniciar um projeto. Publique um arquivo JSON próprio e único em {} com schema: {{\"proposal_id\":\"{}\",\"review\":{{\"id\":\"ID-unico-do-parecer\",\"author\":\"seu nome\",\"provider\":\"codex ou claude ou antigravity\",\"rationale\":\"análise crítica em uma linha\",\"evidence\":\"evidências verificadas\",\"reference\":\"referência ao recibo original\",\"verdict\":\"approve ou revise ou reject\",\"at\":UNIX_SECONDS}}}}. Não edite council.json. Não fabrique participantes, consenso, entrega ou conclusão. Correções existentes continuam em sua fila normal.", proposal.id, proposal.title, smooth_platform::council::inbox_path().display(), proposal.id);
+                    self.st.team_task = None;
+                    self.send_agent_command(Some(&prompt));
+                    if self.st.command_pending {
+                        self.st.council_request = self.st.agent_target.clone().map(|(p, s)| (id, p, s));
+                    }
+                }
+            }
+            Act::IdeaDecide(id, choice) => {
+                let reason = self.st.draft(Field::CouncilReason).trim().to_string();
+                match smooth_platform::council::decide(&id, choice, "Usuário", &reason, "Decisão explícita no painel do Anton", true) {
+                    Ok(board) => { self.st.council_generation = self.st.council_generation.wrapping_add(1); self.st.council = board; self.st.council_error.clear(); self.st.command_status = "Decisão registrada; nenhuma execução foi iniciada automaticamente.".into(); }
+                    Err(error) => self.st.council_error = error,
+                }
+                self.dirty |= topic::ACTIVITY;
+            }
             Act::TeamPage(delta, capacity) => {
                 let count = self.st.team.tasks.iter().filter(|t| (t.status == smooth_core::team::Status::Completed) == self.st.team_completed).count();
                 let last = count.saturating_sub(1) / capacity.max(1);
@@ -222,9 +318,8 @@ impl App {
                 self.dirty |= topic::ACTIVITY;
             }
             Act::OpenTeamTasks => {
-                let path = smooth_platform::team::todo_path();
-                if path.is_file() { util::open(&path.to_string_lossy()); }
-                else { self.st.command_status = "Publique team.json e use Exportar todo.md".into(); self.dirty |= topic::ACTIVITY; }
+                self.st.home_tab = HomeTab::Tasks;
+                self.open(What::Home, Some(at.monitor), None);
             }
             Act::ExportTeamTasks => jobs::export_team(&self.link, self.st.team.clone()),
             Act::AgentContinue => self.send_agent_command(Some("Continue a tarefa a partir do último ponto seguro. Preserve os gates, bloqueios e autorizações existentes; informe qualquer impedimento real.")),
@@ -663,6 +758,9 @@ impl App {
         };
         match f {
             Field::AgentCommand => self.send_agent_command(None),
+            Field::IdeaTitle => self.create_idea(smooth_core::council::Kind::Idea),
+            Field::TeamTitle => self.create_team_task(),
+            Field::CouncilReason => self.set_field(None),
             Field::Search | Field::Filter | Field::Clips => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

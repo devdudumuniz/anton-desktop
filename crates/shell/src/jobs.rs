@@ -40,6 +40,7 @@ pub enum Msg {
     SessionCatalog(smooth_core::sessions::Catalog),
     Team(smooth_core::team::Board),
     TeamExport(Result<std::path::PathBuf, String>),
+    Council(u64, Result<smooth_core::council::Board, String>),
     AgentDelivery(smooth_core::sessions::Provider, String, smooth_platform::agent_control::Delivery),
     Voice(u64, smooth_platform::voice::VoiceEvent),
     Copied(Copied),
@@ -508,23 +509,51 @@ pub fn sessions(link: &Link) {
 pub fn team(link: &Link) {
     let link = link.clone();
     thread("team-tasks", move || {
-        let mut board = os::team::read();
+        let mut notes = Vec::new();
+        let mut board = match os::team::manual_read() {
+            Ok(board) => board,
+            Err(error) => {
+                notes.push(format!("Tarefas pessoais indisponíveis: {error}"));
+                smooth_core::team::Board::default()
+            }
+        };
+        let published = os::team::read();
+        if published.tasks.is_empty() && !published.note.is_empty() { notes.push(published.note); }
+        let mut reserved = false;
+        let mut capped = false;
+        for task in published.tasks {
+            if task.id.starts_with("manual-") {
+                // Our prior Markdown export may repeat personal rows. It never becomes their source.
+                if !board.tasks.iter().any(|row| row.id == task.id) { reserved = true; }
+                continue;
+            }
+            if board.tasks.iter().any(|row| row.id == task.id) { continue; }
+            if board.tasks.len() >= smooth_core::team::MAX_TASKS { capped = true; break; }
+            board.tasks.push(task);
+        }
         for task in os::team_sources::claude_tasks() {
+            if task.id.starts_with("manual-") { reserved = true; continue; }
             if let Some(at) = board.tasks.iter().position(|row| row.id == task.id) {
                 // Markdown can contain a prior export. The live structured source wins.
                 board.tasks[at] = task;
                 continue;
             }
-            if board.tasks.len() >= smooth_core::team::MAX_TASKS { break; }
+            if board.tasks.len() >= smooth_core::team::MAX_TASKS { capped = true; break; }
             board.tasks.push(task);
         }
-        if !board.tasks.is_empty() { board.note.clear(); }
+        if reserved { notes.push("IDs pessoais vindos de uma publicação externa foram ignorados".into()); }
+        if capped { notes.push("O quadro atingiu o limite de tarefas por leitura".into()); }
+        board.note = notes.join(" · ");
         link.send(Msg::Team(board));
     });
 }
 pub fn export_team(link: &Link, board: smooth_core::team::Board) {
     let link = link.clone();
     thread("team-export", move || link.send(Msg::TeamExport(os::team::export(&board))));
+}
+pub fn council(link: &Link, generation: u64) {
+    let link = link.clone();
+    thread("council-read", move || link.send(Msg::Council(generation, os::council::import_reviews())));
 }
 pub fn agent_command(link: &Link, cli: PathBuf, session: smooth_core::sessions::Session, prompt: String) {
     let link = link.clone();

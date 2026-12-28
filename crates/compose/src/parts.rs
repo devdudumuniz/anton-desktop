@@ -118,6 +118,199 @@ impl Frame {
     }
 }
 
+/// A small particle sphere. Paths are calculated once; Windows owns every frame after that.
+/// Modes: idle, listening, understanding, processing, executing, responding, error, disabled.
+/// The caller supplies the colour and real audio level; this object never opens a microphone.
+pub struct Orb {
+    pub visual: ContainerVisual,
+    cloud: ContainerVisual,
+    brush: CompositionColorBrush,
+    props: CompositionPropertySet,
+    particles: Vec<OrbParticle>,
+    color: Color,
+    mode: u8,
+    reduced: bool,
+    paused: bool,
+    hovered: bool,
+    running: bool,
+    level: f32,
+}
+
+struct OrbParticle {
+    visual: ShapeVisual,
+    path: Vector3KeyFrameAnimation,
+    depth: ScalarKeyFrameAnimation,
+    at: Vector3,
+    opacity: f32,
+}
+
+impl Orb {
+    /// Size is in physical pixels. The outer visual's offset belongs to the caller.
+    /// Starts disabled, without an animation, until `set` receives an enabled state.
+    pub fn new(gfx: &Gfx, width: f32, height: f32) -> Result<Self> {
+        let c = &gfx.compositor;
+        let (w, h) = (width.max(1.0), height.max(1.0));
+        let visual = c.CreateContainerVisual()?;
+        visual.SetSize(v2(w, h))?;
+        let cloud = c.CreateContainerVisual()?;
+        cloud.SetSize(v2(w, h))?;
+        cloud.SetCenterPoint(v3(w / 2.0, h / 2.0))?;
+        visual.Children()?.InsertAtTop(&cloud)?;
+        let brush = c.CreateColorBrushWithColor(ui_color(Color::WHITE))?;
+        let props = c.CreatePropertySet()?;
+        for name in [h!("pulse"), h!("level"), h!("hover")] {
+            props.InsertScalar(name, 0.0)?;
+        }
+        let expression = c.CreateExpressionAnimationWithExpression(h!("Vector3(1 + p.pulse + p.level * 0.12 + p.hover * 0.08, 1 + p.pulse + p.level * 0.12 + p.hover * 0.08, 1)"))?;
+        expression.SetReferenceParameter(h!("p"), &props)?;
+        cloud.StartAnimation(h!("Scale"), &expression)?;
+
+        // One shared circle geometry and brush; each particle owns only its visual and paths.
+        let dot = (w.min(h) * 0.045).max(0.8);
+        let geo = c.CreateRoundedRectangleGeometry()?;
+        geo.SetSize(v2(dot, dot))?;
+        geo.SetCornerRadius(v2(dot / 2.0, dot / 2.0))?;
+        let linear = c.CreateLinearEasingFunction()?;
+        let mut particles = Vec::with_capacity(80);
+        let radius = w.min(h) * 0.41;
+        for i in 0..80 {
+            let particle = c.CreateShapeVisual()?;
+            particle.SetSize(v2(dot, dot))?;
+            let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
+            shape.SetFillBrush(&brush)?;
+            particle.Shapes()?.Append(&shape)?;
+            let path = c.CreateVector3KeyFrameAnimation()?;
+            let depth = c.CreateScalarKeyFrameAnimation()?;
+            let (mut at, mut opacity) = (v3(0.0, 0.0), 1.0);
+            // Fibonacci latitude gives even density without random allocations or state.
+            let latitude = 1.0 - 2.0 * (i as f32 + 0.5) / 80.0;
+            let ring = (1.0 - latitude * latitude).sqrt();
+            let angle = i as f32 * 2.399_963_1;
+            for step in 0..=32 {
+                let t = step as f32 / 32.0;
+                let phase = t * std::f32::consts::TAU;
+                let (x, z) = (ring * (angle + phase).cos(), ring * (angle + phase).sin());
+                let tilt = phase.sin() * 0.24;
+                let (y, z) = (latitude * tilt.cos() - z * tilt.sin(), latitude * tilt.sin() + z * tilt.cos());
+                let perspective = (1.0 + z * 0.12) * (1.0 + (phase * 2.0 + angle).sin() * 0.025);
+                let offset = v3(w / 2.0 + x * radius * perspective - dot / 2.0, h / 2.0 + y * radius * perspective - dot / 2.0);
+                let alpha = 0.23 + (z + 1.0) * 0.36;
+                if step == 0 {
+                    at = offset;
+                    opacity = alpha;
+                }
+                path.InsertKeyFrameWithEasingFunction(t, offset, &linear)?;
+                depth.InsertKeyFrameWithEasingFunction(t, alpha, &linear)?;
+            }
+            path.SetDuration(span(Duration::from_secs(18)))?;
+            path.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            depth.SetDuration(span(Duration::from_secs(18)))?;
+            depth.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            particle.SetOffset(at)?;
+            particle.SetOpacity(opacity)?;
+            cloud.Children()?.InsertAtTop(&particle)?;
+            particles.push(OrbParticle { visual: particle, path, depth, at, opacity });
+        }
+        cloud.SetOpacity(0.38)?;
+        Ok(Self { visual, cloud, brush, props, particles, color: Color::WHITE, mode: 7, reduced: false, paused: false, hovered: false, running: false, level: 0.0 })
+    }
+
+    /// State changes and bounded audio samples only. Repeated equal values do no compositor work.
+    pub fn set(&mut self, mode: u8, color: Color, reduced: bool, level: f32) -> Result<()> {
+        let mode = mode.min(7);
+        let level = if mode == 7 || !level.is_finite() { 0.0 } else { (level.clamp(0.0, 1.0) * 100.0).round() / 100.0 };
+        if self.color != color {
+            self.brush.SetColor(ui_color(color))?;
+            self.color = color;
+        }
+        let changed = self.mode != mode || self.reduced != reduced;
+        let level_changed = self.level != level;
+        self.mode = mode;
+        self.reduced = reduced;
+        self.level = level;
+        if changed {
+            self.sync()?;
+        } else if level_changed {
+            self.scalar(h!("level"), level, Duration::from_millis(70))?;
+        }
+        Ok(())
+    }
+
+    /// Pointer feedback runs on Composition; no raster repaint or frame callback.
+    pub fn hover(&mut self, on: bool) -> Result<()> {
+        if self.hovered != on {
+            self.hovered = on;
+            self.scalar(h!("hover"), if on && self.mode != 7 { 1.0 } else { 0.0 }, Duration::from_millis(180))?;
+        }
+        Ok(())
+    }
+
+    /// The shell must pause the orb when the bar is hidden or its display is not active.
+    pub fn paused(&mut self, on: bool) -> Result<()> {
+        if self.paused != on {
+            self.paused = on;
+            self.sync()?;
+        }
+        Ok(())
+    }
+
+    fn scalar(&self, name: &HSTRING, value: f32, time: Duration) -> Result<()> {
+        if self.reduced || self.paused || self.mode == 7 {
+            self.props.StopAnimation(name)?;
+            return self.props.InsertScalar(name, value);
+        }
+        let c = self.props.Compositor()?;
+        let animation = c.CreateScalarKeyFrameAnimation()?;
+        animation.InsertKeyFrameWithEasingFunction(1.0, value, &c.CreateLinearEasingFunction()?)?;
+        animation.SetDuration(span(time))?;
+        self.props.StartAnimation(name, &animation)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        let run = !self.reduced && !self.paused && self.mode != 7;
+        if run != self.running {
+            for particle in &self.particles {
+                if run {
+                    particle.visual.StartAnimation(h!("Offset"), &particle.path)?;
+                    particle.visual.StartAnimation(h!("Opacity"), &particle.depth)?;
+                } else {
+                    particle.visual.StopAnimation(h!("Offset"))?;
+                    particle.visual.StopAnimation(h!("Opacity"))?;
+                    particle.visual.SetOffset(particle.at)?;
+                    particle.visual.SetOpacity(particle.opacity)?;
+                }
+            }
+            self.running = run;
+        }
+        self.cloud.SetOpacity(if self.mode == 7 { 0.38 } else { 1.0 })?;
+        self.props.StopAnimation(h!("pulse"))?;
+        self.props.InsertScalar(h!("pulse"), 0.0)?;
+        // State changes affect a shared, small breath; particle paths keep their phase.
+        if run {
+            let (seconds, amount) = match self.mode {
+                1 => (2.2, 0.035),
+                2 => (1.6, 0.045),
+                3 => (1.1, 0.055),
+                4 => (2.5, 0.040),
+                5 => (2.0, 0.030),
+                6 => (0.7, 0.025),
+                _ => (6.0, 0.015),
+            };
+            let c = self.props.Compositor()?;
+            let pulse = c.CreateScalarKeyFrameAnimation()?;
+            let ease = c.CreateCubicBezierEasingFunction(v2(0.42, 0.0), v2(0.58, 1.0))?;
+            pulse.InsertKeyFrame(0.0, 0.0)?;
+            pulse.InsertKeyFrameWithEasingFunction(0.5, amount, &ease)?;
+            pulse.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+            pulse.SetDuration(span(Duration::from_secs_f32(seconds)))?;
+            pulse.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+            self.props.StartAnimation(h!("pulse"), &pulse)?;
+        }
+        self.scalar(h!("hover"), if self.hovered && self.mode != 7 { 1.0 } else { 0.0 }, Duration::from_millis(180))?;
+        self.scalar(h!("level"), self.level, Duration::from_millis(70))
+    }
+}
+
 /// Bars that dance to the music.
 pub struct Wave {
     pub visual: ShapeVisual,

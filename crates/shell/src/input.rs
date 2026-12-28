@@ -694,7 +694,11 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
-            What::Home => Some(Field::AgentCommand),
+            What::Home => Some(match self.st.home_tab {
+                HomeTab::Ideas => Field::IdeaTitle,
+                HomeTab::Council => Field::CouncilReason,
+                HomeTab::Tasks => Field::AgentCommand,
+            }),
             _ => None,
         }
     }

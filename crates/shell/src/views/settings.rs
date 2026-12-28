@@ -360,8 +360,8 @@ fn rows(l: &mut List, p: Page) {
             l.section("Sessões e atividade");
             l.toggle(tr("Agent activity"), tr("Reads only the local activity.json feed"), cfg.home.activity, |c| c.home.activity ^= true);
             l.toggle(tr("Local coding sessions"), tr("Codex, Claude and Antigravity metadata; no messages or accounts"), cfg.home.sessions, |c| c.home.sessions ^= true);
-            l.toggle("Tarefas da equipe", "Lê team.json ou todo.md publicados localmente", cfg.ai.team_tasks, |c| c.ai.team_tasks ^= true);
-            l.button("todo.md", "Lista consolidada de pendências e conclusões", "Abrir", Act::OpenTeamTasks);
+            l.toggle("Checklist da equipe digital", "Tarefas publicadas de todos os agentes e projetos, com ou sem sessão", cfg.ai.team_tasks, |c| c.ai.team_tasks ^= true);
+            l.button("Tarefas, ideias e conselho", "Checklist geral e avaliação de novas propostas no painel de agentes", "Ver painel", Act::OpenTeamTasks);
             l.section("Comandos por sessão");
             l.toggle("Executar instruções", "Enviar ao Codex selecionado pelo canal oficial; os gates do agente continuam válidos", cfg.ai.execution, |c| c.ai.execution ^= true);
             l.field("Codex instalado", "Caminho de codex.exe com app-server proxy", Field::CodexCli, "C:\\…\\codex.exe");

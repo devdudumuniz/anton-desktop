@@ -14,6 +14,7 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 /// Resting content shares the app dock's height and edge alignment.
 pub const PILL_H: f32 = H;
+pub const ANTON_CONTROLS_W: f32 = 80.0;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -61,17 +62,14 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
-pub fn pill_height(st: &State) -> f32 {
-    match st.pill() {
-        Pill::Toast => 62.0,
-        _ => PILL_H,
-    }
-}
+pub fn pill_height(_st: &State) -> f32 { PILL_H }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
-        let a = ui.p.area();
+        let mut a = ui.p.area();
+        // The orb and the agents button have independent actions even during media/toasts.
+        if i == Island::Pill { a.cut_left(ANTON_CONTROLS_W); }
         let s = ui.spot(a, &whole.0, st.cfg.bar.radius_for(a.w, a.h), whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
@@ -113,6 +111,7 @@ fn detail(st: &State, i: Island) -> String {
 fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
+        Island::Pill if st.pill() == Pill::Idle => None,
         Island::Pill => Some(match st.pill() {
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
@@ -572,7 +571,7 @@ pub fn music_color(st: &State) -> Color {
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
     let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
+    Some(rect(ANTON_CONTROLS_W + SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
 /// Centre the title and subtitle as one block, including while the pill animates.
@@ -583,14 +582,27 @@ fn pill_lines(r: Rect) -> (Rect, Rect) {
 
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
+    f.gap(7.0);
+    f.add(34.0, |ui, r| {
+        let mode = if st.command_pending { 3 } else { st.voice_orb_mode };
+        let color = match mode { 1 => c.good, 6 => c.warn, _ => c.accent };
+        ui.out.orb = Some(OrbSpec { rect: r.center(28.0, 28.0), mode, color, level: 0.0 });
+        let label = if st.cfg.ai.voice { "Anton · desligar voz" } else { "Anton · ativar voz opcional" };
+        let hit = ui.spot(r.center(34.0, 34.0), label, 17.0, Act::VoiceToggle);
+        hit.glow = None;
+        hit.alt = Act::Open(What::Settings(Page::Ai));
+        hit.tip = Some(if st.voice_status.is_empty() { "Anton · voz opcional desligada".into() } else { st.voice_status.clone() });
+    });
+    f.gap(2.0);
+    f.add(30.0, |ui, r| {
+        ui.p.icon(g::PERSON, r, 17.0, c.text);
+        let hit = ui.spot(r.center(30.0, 32.0), "Agentes e equipe digital", 12.0, Act::Toggle(What::Home));
+        hit.glow = None;
+        hit.tip = Some("Tarefas, ideias e conselho".into());
+    });
+    f.gap(7.0);
     match st.pill() {
-        Pill::Idle => {
-            f.gap(18.0);
-            f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
-            f.gap(9.0);
-            f.text(&greeting(st), 13.5, 600, c.text);
-            f.gap(20.0);
-        }
+        Pill::Idle => {}
         Pill::Agents => {
             let list = st.busy_agents();
             let Some(a) = list.first() else { return };
@@ -697,8 +709,9 @@ fn pill(f: &mut Flow, st: &State) {
             let body = n.body.replace('\n', " · ");
             let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+                let (title, subtitle) = pill_lines(r);
+                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, title, 13.0, 600, c.text);
+                ui.text(if body.is_empty() { &n.app } else { &body }, subtitle, 11.5, 400, c.dim);
             });
             f.gap(8.0);
             f.add(30.0, |ui, r| {

@@ -7,6 +7,7 @@ pub mod agent_control;
 pub mod apps;
 pub mod audio;
 pub mod clipboard;
+pub mod council;
 pub mod files;
 pub mod image;
 pub mod keys;

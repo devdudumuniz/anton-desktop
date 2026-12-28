@@ -102,6 +102,14 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::ActivityProvider => {
+            use smooth_core::sessions::Provider;
+            [("Todos os agentes", None), ("Codex", Some(Provider::Codex)), ("Claude", Some(Provider::Claude)), ("Antigravity", Some(Provider::Antigravity))]
+                .into_iter().map(|(name, provider)| i(if st.activity_provider == provider { g::CHECK } else { NONE }, name, Act::ActivityProvider(provider))).collect()
+        }
+        Menu::TeamStatus => [
+            ("Pendentes", false), ("Concluídas", true),
+        ].into_iter().map(|(name, done)| i(if st.team_completed == done { g::CHECK } else { NONE }, name, Act::TeamCompleted(done))).collect(),
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

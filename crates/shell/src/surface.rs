@@ -4,7 +4,7 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Orb, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -248,6 +248,8 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    orb: Option<(Rect, Orb)>,
+    orb_paused: bool,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -277,6 +279,8 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            orb: None,
+            orb_paused: false,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -406,6 +410,23 @@ impl Page {
                     self.drop_part(&w.2.visual);
                 }
             }
+        }
+        match self.out.orb {
+            Some(spec) => {
+                let r = px(spec.rect, k);
+                if self.orb.as_ref().is_none_or(|o| o.0 != r) {
+                    if let Some(old) = self.orb.take() { self.drop_part(&old.1.visual); }
+                    let orb = Orb::new(cx.gfx, r.w, r.h)?;
+                    orb.visual.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+                    kids.InsertAtTop(&orb.visual)?;
+                    self.orb = Some((r, orb));
+                }
+                if let Some((_, orb)) = &mut self.orb {
+                    orb.set(spec.mode, spec.color, cx.motion.reduced, spec.level)?;
+                    orb.paused(self.orb_paused)?;
+                }
+            }
+            None => if let Some(old) = self.orb.take() { self.drop_part(&old.1.visual); },
         }
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
@@ -617,6 +638,10 @@ impl Page {
     pub fn has_wave(&self) -> bool {
         self.wave.is_some()
     }
+    pub fn pause_orb(&mut self, paused: bool) {
+        self.orb_paused = paused;
+        if let Some((_, orb)) = &mut self.orb { let _ = orb.paused(paused); }
+    }
 
     /// What is at a point of the page. Later spots lie on top of earlier ones.
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
@@ -669,6 +694,8 @@ impl Page {
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
+        let orb_hover = p.and_then(|p| self.spot(p)).is_some_and(|s| matches!(s.act, crate::state::Act::VoiceToggle));
+        if let Some((_, orb)) = &mut self.orb { orb.hover(orb_hover)?; }
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.
@@ -825,6 +852,7 @@ impl Surface {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
             let mut next = Page::new(cx, &self.glass)?;
+            next.orb_paused = self.page.orb_paused;
             // The selection frame crosses over from the old page.
             if let Some(at) = ring {
                 let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
@@ -862,6 +890,7 @@ impl Surface {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
+        next.orb_paused = self.page.orb_paused;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll)?;

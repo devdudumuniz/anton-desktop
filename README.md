@@ -4,6 +4,8 @@ Um dock leve para Windows 11 e um painel local para acompanhar seus agentes de I
 
 O produto está em desenvolvimento. Funcionalidades compiladas, testes automatizados e observações no Windows têm evidências separadas; uma compilação não equivale a uma homologação visual. [Validação observada da 0.7.0 e pendências](docs/VALIDATION-0.7.0.md).
 
+A fonte **0.7.1** abaixo é uma candidata compilada e ainda **não ativada**. A instalação em uso permanece na 0.7.0. [Resultados e pendências da candidata](docs/VALIDATION-0.7.1.md).
+
 ## Recursos disponíveis
 
 - Dock com ícones de 24 px, blocos de 40 px, reordenação e editor de largura, cantos e espaçamento com prévia.
@@ -16,6 +18,8 @@ O produto está em desenvolvimento. Funcionalidades compiladas, testes automatiz
 A descoberta de sessões é desligada por padrão. A existência de um aplicativo aberto, sozinha, não indica que o agente está trabalhando. Leituras antigas ou incompletas não são apresentadas como execução confirmada.
 
 ## Agentes, tarefas e voz opcional
+
+As abas **Tarefas, Ideias e Conselho** separam a checklist global da avaliação de novas propostas. Tarefas pessoais podem ser criadas e marcadas sem uma sessão. Pareceres publicados e decisões humanas ficam separados, com evidências e sem consenso simulado. A esfera de partículas substitui a saudação; o botão ao lado abre o painel. [Fluxo e formato dos pareceres](docs/TEAM-WORKSPACE.md).
 
 O painel é dedicado aos agentes: sessões, tarefas pendentes/concluídas e instruções. O menu **IA** reúne atividade, descoberta de sessões, tarefas, comandos, consumo e voz. `team.json` ou `todo.md` publicam tarefas; registros estruturados do Claude Code podem ser incorporados com opt-in. A lista é exportada para `todo.md`, preservando conteúdo humano externo ao bloco gerenciado. [Contrato e exemplos](docs/ANTON-AGENTS.md).
 

@@ -394,7 +394,9 @@ impl Overlay {
                 }
             }
         }
-        for (i, s) in old {
+        for (i, s) in &mut self.bar { s.page.pause_orb(!self.side.shows(*i)); }
+        for (i, mut s) in old {
+            s.page.pause_orb(true);
             s.glass.pop_out(motion.popover())?;
             let c = self.carriers.iter().position(|c| c.0 == i).map(|k| self.carriers.remove(k).1);
             self.leaving.push((s, c));
@@ -757,6 +759,7 @@ impl Overlay {
         if was == side {
             return;
         }
+        for (i, surface) in &mut self.bar { surface.page.pause_orb(!side.shows(*i)); }
         if side.shows(Island::Pill) {
             let alone = side == Side::Pill;
             self.unseen |= !was.shows(Island::Pill) && self.alone != alone;
