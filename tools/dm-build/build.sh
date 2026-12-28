@@ -26,13 +26,14 @@ cargo test --locked --offline -p smooth-core -p smooth-motion -p smooth-shapes -
 cargo build --release --locked --offline --target x86_64-pc-windows-gnu \
     -p smooth-shell --bin dmpulse --jobs 4
 
-# The shell is Windows-only. Cross-compile its test harness for type/link
-# validation; never try to execute that Windows executable in this Linux job.
+# Cross-compile shell and platform test harnesses for type/link validation.
+# A shell harness alone does not compile the platform crate's own #[cfg(test)] code.
+# Never execute either Windows harness in this Linux job.
 if cargo test --release --locked --offline --no-run \
-    --target x86_64-pc-windows-gnu -p smooth-shell --jobs 4 \
+    --target x86_64-pc-windows-gnu -p smooth-shell -p smooth-platform --jobs 4 \
     > /dm-evidence/windows-tests-compile.log 2>&1; then
     cat /dm-evidence/windows-tests-compile.log
-    printf '%s\n' '{"target":"x86_64-pc-windows-gnu","profile":"release","package":"smooth-shell","compiled":true,"executed":false}' \
+    printf '%s\n' '{"target":"x86_64-pc-windows-gnu","profile":"release","packages":["smooth-shell","smooth-platform"],"compiled":true,"executed":false}' \
         > /dm-evidence/windows-tests-build.json
 else
     code=$?

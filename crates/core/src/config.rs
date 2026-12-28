@@ -341,6 +341,16 @@ pub struct Feeds {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
+    /// Our explicit local task publication. No chat transcript discovery.
+    pub team_tasks: bool,
+    /// Execution is an explicit opt-in, separate from metadata discovery.
+    pub execution: bool,
+    pub codex_cli: String,
+    /// Local Windows speech recognizer; audio is never retained.
+    pub voice: bool,
+    pub wake_word: String,
+    /// Off by default: recognized speech is offered as a draft first.
+    pub voice_send: bool,
     /// Read what T3 Code knows.
     pub t3: bool,
     /// Read what the Claude app and Claude Code tell.
@@ -450,7 +460,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: false, claude: false, codex: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: false, accounts: BTreeMap::new() }
+        Self { team_tasks: false, execution: false, codex_cli: String::new(), voice: false, wake_word: "Anton".into(), voice_send: false, t3: false, claude: false, codex: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: false, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -571,6 +581,7 @@ mod tests {
             assert!(!c.general.updates && !c.general.screen_time);
             assert!(!c.general.replace_taskbar && !c.general.win_key && !c.general.alt_tab && !c.general.clips_key && !c.general.media_keys);
             assert!(!c.ai.enabled());
+            assert!(!c.ai.team_tasks && !c.ai.execution && !c.ai.voice && !c.ai.voice_send, "agent tasks, execution and microphone are separate opt-ins");
             assert!(c.feeds.github.is_empty() && c.feeds.calendars.is_empty() && c.weather.town.is_none());
         }
     }

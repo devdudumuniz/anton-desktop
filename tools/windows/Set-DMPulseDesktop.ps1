@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedHash,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
+    [ValidateSet('Anton','DM Pulse')][string]$StartupName = 'Anton',
     [string]$SnapshotPath,
     [ValidatePattern('^$|^[A-Fa-f0-9]{64}$')][string]$ExpectedSnapshotHash
 )
@@ -17,7 +18,7 @@ $evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
 $runSubKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $approvalSubKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $layoutSubKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3'
-$valueName = 'DM Pulse'
+$valueName = $StartupName
 $dataDirectory = Join-Path ([IO.Path]::GetDirectoryName($exe)) 'data'
 $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $expectedCommand = '"' + $exe + '" --desktop'
@@ -47,7 +48,7 @@ function Assert-UnredirectedPath([string]$Path) {
 }
 
 if (!$exe.StartsWith('D:\dm-hub\apps\smooth\runtime\windows\', [StringComparison]::OrdinalIgnoreCase) -or
-    [IO.Path]::GetFileName($exe) -ine 'dmpulse.exe') {
+    [IO.Path]::GetFileName($exe) -inotmatch '^(anton|dmpulse)\.exe$') {
     throw 'Use a versioned desktop executable in the canonical runtime/windows directory.'
 }
 if (!(Test-ApprovedEvidencePath $evidence)) {
@@ -272,6 +273,12 @@ try {
             $saved.Executable -ine $exe -or $saved.ExecutableSHA256 -ine $ExpectedHash -or $saved.DataDirectory -ine $dataDirectory) {
             throw 'Snapshot does not describe this user, machine and executable.'
         }
+        # Earlier immutable schema-1 snapshots predate the Anton name and own
+        # only DM Pulse. Require the caller to select that legacy identity.
+        $snapshotStartupName = if ($null -ne $saved.PSObject.Properties['StartupName']) { [string]$saved.StartupName } else { 'DM Pulse' }
+        if ($snapshotStartupName -cne $valueName -or $saved.DesiredCommand -cne $expectedCommand) {
+            throw 'Snapshot does not describe this startup name and desktop command.'
+        }
         if ($saved.Registry.Run.SubKey -cne $runSubKey -or $saved.Registry.Run.Name -cne $valueName -or
             $saved.Registry.StartupApproved.SubKey -cne $approvalSubKey -or $saved.Registry.StartupApproved.Name -cne $valueName -or
             $null -eq $saved.Native.state -or [int]$saved.Native.state -notin 0..3) { throw 'Snapshot addresses unexpected settings.' }
@@ -286,6 +293,7 @@ try {
     if ($Action -eq 'Capture') {
         $snapshot = [ordered]@{
             Schema=1; Time=(Get-Date).ToString('o'); Machine=$env:COMPUTERNAME; OwnerSid=$ownerSid
+            StartupName=$valueName
             Executable=$exe; ExecutableSHA256=$ExpectedHash.ToLowerInvariant(); DataDirectory=$dataDirectory
             Native=(Read-NativeState $exe)
             Registry=[ordered]@{ Run=(Read-RegistryValue $runSubKey $valueName); StartupApproved=(Read-RegistryValue $approvalSubKey $valueName) }
@@ -306,7 +314,7 @@ try {
         return
     }
     if ($Action -eq 'Status') {
-        $status = [ordered]@{ Action=$Action; Native=(Read-NativeState $exe); Run=(Read-RegistryValue $runSubKey $valueName); StartupApproved=(Read-RegistryValue $approvalSubKey $valueName); DataDirectory=$dataDirectory; Evidence=$runDirectory }
+        $status = [ordered]@{ Action=$Action; StartupName=$valueName; Native=(Read-NativeState $exe); Run=(Read-RegistryValue $runSubKey $valueName); StartupApproved=(Read-RegistryValue $approvalSubKey $valueName); DataDirectory=$dataDirectory; Evidence=$runDirectory }
         [void](Save-Json 'status.json' $status)
         $status | ConvertTo-Json -Depth 6
         return
@@ -328,16 +336,21 @@ try {
         Write-Journal 'apply-native-taskbar' 'Started' @{ DesiredFlags=$desiredNativeFlags }
         $native = Write-NativeState $helper $desiredNativeFlags
         Write-Journal 'apply-native-taskbar' 'Completed' $native
-        $receipt = [ordered]@{ Action=$Action; Complete=$true; Time=(Get-Date).ToString('o'); Command=$expectedCommand; Native=$native; Snapshot=$snapshotFile; SnapshotSHA256=$ExpectedSnapshotHash; Evidence=$runDirectory; LogonExecutionTested=$false; RestartPerformed=$false }
+        $receipt = [ordered]@{ Action=$Action; StartupName=$valueName; Complete=$true; Time=(Get-Date).ToString('o'); Command=$expectedCommand; Native=$native; Snapshot=$snapshotFile; SnapshotSHA256=$ExpectedSnapshotHash; Evidence=$runDirectory; LogonExecutionTested=$false; RestartPerformed=$false }
     } else {
         # The saved helper can restore the settings even if the main executable is absent.
         if ((Test-Path -LiteralPath $exe) -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine $ExpectedHash) {
             throw 'The main executable changed; preserve the new version and review rollback.'
         }
         $quitResult = Invoke-Pulse $helper @('--quit')
-        $left = @(Get-Process dmpulse -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe })
+        $quitDeadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            $left = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe })
+            if (!$left.Count) { break }
+            Start-Sleep -Milliseconds 125
+        } while ([DateTime]::UtcNow -lt $quitDeadline)
         $native = Restore-Activation $saved $helper $desiredRun $desiredApproval
-        $receipt = [ordered]@{ Action=$Action; Complete=($left.Count -eq 0); Time=(Get-Date).ToString('o'); RemainingProcessIds=@($left | ForEach-Object { $_.Id }); Native=$native; NativeMetadataByteExactOriginal=($native.layout_settings.Data -ceq $saved.Native.layout_settings.Data); Snapshot=$snapshotFile; SnapshotSHA256=$ExpectedSnapshotHash; Evidence=$runDirectory; ConfigModified=$false; FilesDeleted=$false }
+        $receipt = [ordered]@{ Action=$Action; StartupName=$valueName; Complete=($left.Count -eq 0); Time=(Get-Date).ToString('o'); RemainingProcessIds=@($left | ForEach-Object { $_.Id }); Native=$native; NativeMetadataByteExactOriginal=($native.layout_settings.Data -ceq $saved.Native.layout_settings.Data); Snapshot=$snapshotFile; SnapshotSHA256=$ExpectedSnapshotHash; Evidence=$runDirectory; ConfigModified=$false; FilesDeleted=$false }
         if ($left.Count) { Write-Journal 'quit' 'Pending' @{ ProcessIds=@($left | ForEach-Object { $_.Id }); Reason='Normal shutdown did not finish; no force termination attempted.' } }
     }
     [void](Save-Json 'receipt.json' $receipt)

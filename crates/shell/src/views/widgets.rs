@@ -12,6 +12,9 @@ use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
+const TOP_ROW: f32 = 38.0;
+const TOP_HEAD: f32 = 34.0;
+const RESOURCE_LIST_GAP: f32 = 12.0;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -27,7 +30,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Resources => ((ctx.w - 24.0).max(240.0).min(456.0), PAD * 2.0 + 30.0 + super::home::RESOURCES),
+            Island::Resources => ((ctx.w - 24.0).max(240.0).min(456.0), resource_height(max)),
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
@@ -43,6 +46,11 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         },
         _ => (300.0, 200.0),
     }
+}
+
+fn resource_height(available: f32) -> f32 {
+    let full = PAD * 2.0 + 30.0 + super::home::RESOURCES + RESOURCE_LIST_GAP + TOP_HEAD + TOP as f32 * TOP_ROW;
+    full.min(available.max(0.0))
 }
 
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
@@ -71,7 +79,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
     match i {
         Island::Resources => {
             title(ui, &mut a, tr("CPU and memory"), "");
-            super::home::resources(ui, a.cut_top(super::home::RESOURCES));
+            if a.h >= super::home::RESOURCES {
+                super::home::resources(ui, a.cut_top(super::home::RESOURCES));
+                a.cut_top(RESOURCE_LIST_GAP);
+                if a.h >= TOP_HEAD {
+                    let lists = a.columns(2, 10.0);
+                    top(ui, lists[0], false);
+                    top(ui, lists[1], true);
+                }
+            }
         }
         Island::Memory => {
             let s = &st.stats;
@@ -187,14 +203,33 @@ fn share(v: f32) -> String {
 }
 fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
+    let compact = a.w < 250.0;
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
-        let mut r = a.cut_top(38.0);
-        ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+    let count = ((a.h.max(0.0) / TOP_ROW).floor() as usize).min(TOP);
+    if st.top.is_empty() {
+        ui.text(tr("Waiting for a sample"), a, 11.0, 400, c.faint);
+        return;
+    }
+    let mut rows: Vec<_> = st.top.iter().collect();
+    rows.sort_by(|a, b| {
+        if memory {
+            b.memory.cmp(&a.memory).then_with(|| b.cpu.total_cmp(&a.cpu)).then_with(|| a.exe.cmp(&b.exe))
+        } else {
+            b.cpu.total_cmp(&a.cpu).then_with(|| b.memory.cmp(&a.memory)).then_with(|| a.exe.cmp(&b.exe))
+        }
+    });
+    for p in rows.into_iter().take(count) {
+        let mut r = a.cut_top(TOP_ROW);
+        ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(if compact { 24.0 } else { 26.0 }).center(24.0, 24.0));
+        r.cut_left(if compact { 6.0 } else { 10.0 });
+        // Reserve the value first. DirectWrite trims only the name, never painting it over a value.
+        let value = if memory { bytes(p.memory) } else { share(p.cpu) };
+        let value_size = if compact { 11.5 } else { 12.5 };
+        let value_width = (if compact { (ui.p.measure(&value, value_size, 600) + 4.0).max(54.0) } else { 74.0 }).min(r.w.max(0.0));
+        ui.right(&value, r.cut_right(value_width), value_size, 600, c.text);
+        r.cut_right(4.0);
+        ui.text(&st.app_name(&p.exe), r, if compact { 12.0 } else { 13.0 }, 400, c.text);
     }
 }
 

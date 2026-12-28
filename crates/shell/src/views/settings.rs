@@ -26,7 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
-        Page::Ai => (g::BOLT, tr("AI limits")),
+        Page::Ai => (g::BOLT, "IA"),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
@@ -264,7 +264,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Ai)) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
@@ -289,18 +289,7 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Home => {
-            l.section(tr("What the pill opens"));
-            l.toggle(tr("CPU and memory"), tr("Local processor and memory readings"), cfg.home.resources, |c| c.home.resources ^= true);
-            l.toggle(tr("Agent activity"), tr("Reads only the local activity.json feed"), cfg.home.activity, |c| c.home.activity ^= true);
-            l.toggle(tr("Local coding sessions"), tr("Codex, Claude and Antigravity metadata; no messages or accounts"), cfg.home.sessions, |c| c.home.sessions ^= true);
-            l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
-            l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
-            l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
-            l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
-            l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
-            l.section(tr("Focus"));
-            l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
+            l.button("Agentes de IA", "Sessões, tarefas, comandos e voz", "IA", Act::Open(What::Settings(Page::Ai)));
         }
         Page::Search => {
             l.section(tr("Search"));
@@ -323,12 +312,6 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
-            l.section("T3 Code");
-            l.pick(
-                tr("Agents"),
-                if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
-                picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
-            );
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();
@@ -374,7 +357,27 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }
         Page::Ai => {
-            l.section(tr("Where the numbers come from"));
+            l.section("Sessões e atividade");
+            l.toggle(tr("Agent activity"), tr("Reads only the local activity.json feed"), cfg.home.activity, |c| c.home.activity ^= true);
+            l.toggle(tr("Local coding sessions"), tr("Codex, Claude and Antigravity metadata; no messages or accounts"), cfg.home.sessions, |c| c.home.sessions ^= true);
+            l.toggle("Tarefas da equipe", "Lê team.json ou todo.md publicados localmente", cfg.ai.team_tasks, |c| c.ai.team_tasks ^= true);
+            l.button("todo.md", "Lista consolidada de pendências e conclusões", "Abrir", Act::OpenTeamTasks);
+            l.section("Comandos por sessão");
+            l.toggle("Executar instruções", "Enviar ao Codex selecionado pelo canal oficial; os gates do agente continuam válidos", cfg.ai.execution, |c| c.ai.execution ^= true);
+            l.field("Codex instalado", "Caminho de codex.exe com app-server proxy", Field::CodexCli, "C:\\…\\codex.exe");
+            l.note("Claude Code e Antigravity: abertura do aplicativo disponível. O envio depende de um canal oficial conectado.");
+            l.section("Voz opcional");
+            l.toggle("Ouvir neste computador", "Reconhecimento local do Windows; sem downloads extras ou serviço adicional", cfg.ai.voice, |c| c.ai.voice ^= true);
+            l.field("Palavra de ativação", "Diga a palavra antes da instrução; vazio permite ditado direto", Field::WakeWord, "Anton");
+            l.toggle("Enviar a fala reconhecida", "Desligado: a fala fica como rascunho para revisão", cfg.ai.voice_send, |c| c.ai.voice_send ^= true);
+            if !st.voice_status.is_empty() { l.note(&st.voice_status); }
+            l.section("T3 Code");
+            l.pick(
+                tr("Agents"),
+                if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
+                picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
+            );
+            l.section("Consumo de IA");
             match st.found.t3 {
                 Some(n) => {
                     let sub = format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits"));
@@ -465,7 +468,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Privacy => {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
-            l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
+            l.note(&tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them.").replace("Smooth", smooth_core::APP));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.toggle(tr("Record screen time"), tr("Records time per application on this PC"), cfg.general.screen_time, |c| c.general.screen_time ^= true);
             l.section(tr("What goes online"));
@@ -479,7 +482,7 @@ fn rows(l: &mut List, p: Page) {
             let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("Smooth", smooth_core::APP).replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),

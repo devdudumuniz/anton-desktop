@@ -43,12 +43,14 @@ pub fn data_dir() -> PathBuf {
     }
     // A portable test keeps its settings beside the executable, never in an installed profile.
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) {
-        if dir.join("dmpulse.portable").is_file() {
+        if dir.join("anton.portable").is_file() || dir.join("dmpulse.portable").is_file() {
             return dir.join("data");
         }
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("DMPulse")
+    let current = base.join("Anton");
+    let legacy = base.join("DMPulse");
+    if !current.exists() && legacy.exists() { legacy } else { current }
 }
 
 pub fn now() -> i64 {

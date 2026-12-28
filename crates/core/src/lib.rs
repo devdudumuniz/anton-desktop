@@ -20,6 +20,7 @@ pub mod sessions;
 pub mod stash;
 pub mod store;
 pub mod tasks;
+pub mod team;
 pub mod toast;
 pub mod tray_menu;
 pub mod usage;
@@ -27,4 +28,4 @@ pub mod usage;
 pub use smooth_shapes::{color, geom, rect, Rect};
 
 /// The one place the product name lives.
-pub const APP: &str = "DM Pulse";
+pub const APP: &str = "Anton";

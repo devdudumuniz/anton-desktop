@@ -161,6 +161,9 @@ pub struct App {
     pub motion: Motion,
     pub run: Run,
     pub link: Link,
+    pub voice: Option<os::voice::Listener>,
+    pub voice_generation: u64,
+    pub voice_restart: bool,
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
@@ -288,6 +291,9 @@ impl App {
             motion: Motion::default(),
             run,
             link,
+            voice: None,
+            voice_generation: 0,
+            voice_restart: false,
             rx,
             host,
             to,
@@ -356,6 +362,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
+        if a.st.cfg.ai.voice { a.sync_voice(); }
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -520,7 +527,7 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
-        if home && (self.st.cfg.home.activity || self.st.cfg.home.sessions) {
+        if home && (self.st.cfg.home.activity || self.st.cfg.home.sessions || self.st.cfg.ai.team_tasks) {
             if !self.waiting(Tick::Activity) {
                 self.after(Tick::Activity, 2000);
             }
@@ -586,15 +593,19 @@ impl App {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     top: match widget {
-                        Some(Island::Memory) => Some(true),
-                        Some(Island::Cpu) => Some(false),
+                        Some(Island::Resources) => Some(jobs::StatsTop::Both),
+                        Some(Island::Memory) => Some(jobs::StatsTop::Memory),
+                        Some(Island::Cpu) => Some(jobs::StatsTop::Cpu),
                         _ => None,
                     },
                 };
                 let _ = self.to.stats.send(ask);
             }
             Tick::Activity => {
-                if (self.st.cfg.home.activity || self.st.cfg.home.sessions) && self.panel() == Some(&What::Home) {
+                if self.st.cfg.ai.team_tasks && self.panel() == Some(&What::Home) {
+                    jobs::team(&self.link);
+                }
+                if (self.st.cfg.home.activity || self.st.cfg.home.sessions || self.st.cfg.ai.team_tasks) && self.panel() == Some(&What::Home) {
                     if self.st.cfg.home.activity { jobs::activity(&self.link); }
                     if self.st.cfg.home.sessions { jobs::sessions(&self.link); }
                     // A feed can expire without its file changing.
@@ -1048,6 +1059,8 @@ impl App {
                 st.stats = s;
                 if let Some(t) = top {
                     st.top = t;
+                } else {
+                    st.top.clear();
                 }
                 self.dirty |= topic::STATS;
             }
@@ -1063,6 +1076,66 @@ impl App {
                     st.agent_sessions = catalog;
                     self.dirty |= topic::ACTIVITY;
                 }
+            }
+            Msg::Team(board) => {
+                if st.cfg.ai.team_tasks {
+                    let changed = st.team.tasks != board.tasks;
+                    if let Some(id) = &st.team_task {
+                        let route = board.tasks.iter().find(|t| &t.id == id).and_then(|t| t.provider.zip(t.session_id.clone()));
+                        if route != st.agent_target {
+                            st.team_task = None;
+                            st.agent_target = None;
+                            st.command_status = "O destino da tarefa mudou. Selecione-a novamente.".into();
+                        }
+                    }
+                    st.team = board;
+                    if changed && !st.team.tasks.is_empty() { jobs::export_team(&self.link, st.team.clone()); }
+                }
+                self.dirty |= topic::ACTIVITY;
+            }
+            Msg::TeamExport(result) => {
+                st.command_status = match result {
+                    Ok(_) => if st.command_status.is_empty() { "todo.md atualizado".into() } else { st.command_status.clone() },
+                    Err(e) => format!("Não foi possível exportar: {e}"),
+                };
+                self.dirty |= topic::ACTIVITY;
+            }
+            Msg::AgentDelivery(provider, id, result) => {
+                st.command_pending = false;
+                st.command_status = match result {
+                    os::agent_control::Delivery::Delivered { steered, .. } => if steered { "Instrução entregue ao turno em andamento" } else { "Instrução entregue à sessão" }.into(),
+                    os::agent_control::Delivery::Unsupported(reason) => reason.into(),
+                    os::agent_control::Delivery::Failed(error) => format!("Não enviado: {error}"),
+                };
+                st.command_status = format!("{} · {} · {}", provider.name(), id.get(..8).unwrap_or(&id), st.command_status);
+                self.dirty |= topic::ACTIVITY;
+            }
+            Msg::Voice(generation, event) => {
+                if generation != self.voice_generation { return; }
+                if self.voice_restart && !matches!(&event, os::voice::VoiceEvent::Stopped) { return; }
+                if !st.cfg.ai.voice && !matches!(&event, os::voice::VoiceEvent::Stopped) { return; }
+                match event {
+                    os::voice::VoiceEvent::Listening => { st.voice_listening = true; st.voice_status = format!("Ouvindo · diga {}", st.cfg.ai.wake_word); }
+                    os::voice::VoiceEvent::Stopped => {
+                        st.voice_listening = false;
+                        if st.voice_status.starts_with("Ouvindo") || st.voice_status.starts_with("Iniciando") || st.voice_status == "Fala reconhecida" {
+                            st.voice_status = "Microfone desligado".into();
+                        }
+                        self.voice.take();
+                        let restart = self.voice_restart && self.st.cfg.ai.voice;
+                        self.voice_restart = false;
+                        if restart { self.sync_voice(); }
+                    }
+                    os::voice::VoiceEvent::Error(error) => { st.voice_listening = false; st.voice_status = error; }
+                    os::voice::VoiceEvent::Transcript(text) => {
+                        let mut draft = TextBox::default();
+                        draft.insert(&text);
+                        st.drafts.insert(Field::AgentCommand, draft);
+                        st.voice_status = "Fala reconhecida".into();
+                        if st.cfg.ai.voice_send { self.send_agent_command(None); }
+                    }
+                }
+                self.dirty |= topic::ACTIVITY | topic::EDIT;
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -1771,7 +1844,7 @@ impl App {
                 if self.st.cfg.home.resources {
                     self.later(Tick::Stats, 0);
                 }
-                if self.st.cfg.home.activity || self.st.cfg.home.sessions {
+                if self.st.cfg.home.activity || self.st.cfg.home.sessions || self.st.cfg.ai.team_tasks {
                     self.later(Tick::Activity, 0);
                 }
             }
@@ -1802,7 +1875,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::CodexCli, &c.ai.codex_cli), (Field::WakeWord, &c.ai.wake_word)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.sync_bar_fields();
@@ -2104,8 +2177,8 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
+            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("Smooth", smooth_core::APP).replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("Smooth", smooth_core::APP).replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
     }
@@ -2150,7 +2223,7 @@ impl App {
             if looking {
                 return;
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            self.say_update(&tr("Smooth {} is here").replace("Smooth", smooth_core::APP).replace("{}", &v.to_string()), tr("Click to see what is new"));
         }
     }
     /// A timer goes on in the next copy.
@@ -2274,6 +2347,12 @@ impl App {
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
+        }
+        if was.ai.voice != now.ai.voice || was.ai.wake_word != now.ai.wake_word {
+            self.sync_voice();
+        }
+        if was.ai.team_tasks != now.ai.team_tasks {
+            if now.ai.team_tasks { jobs::team(&self.link); } else { self.st.team = Default::default(); self.st.team_task = None; }
         }
         if now.general.updates && !was.general.updates {
             self.look_for_update();

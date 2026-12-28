@@ -4,9 +4,9 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "devdudumuniz/smooth";
+pub const REPO: &str = "devdudumuniz/anton-desktop";
 /// The file of a release that is the program.
-const FILE: &str = "dmpulse.exe";
+const FILE: &str = "anton.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
@@ -155,12 +155,12 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/devdudumuniz/smooth/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/devdudumuniz/anton-desktop/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
-                "name": "dmpulse.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/devdudumuniz/smooth/releases/assets/1",
-                "browser_download_url": "https://github.com/devdudumuniz/smooth/releases/download/v0.3.0/dmpulse.exe",
+                "name": "anton.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                "url": "https://api.github.com/repos/devdudumuniz/anton-desktop/releases/assets/1",
+                "browser_download_url": "https://github.com/devdudumuniz/anton-desktop/releases/download/v0.3.0/anton.exe",
             }],
         });
         change(&mut v);
@@ -187,15 +187,16 @@ mod tests {
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]
     fn not_a_release() {
-        // A fork must never replace its local changes with an upstream binary.
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/dmpulse.exe".into()), None);
+        // Anton only accepts its own release feed; legacy or upstream binaries are rejected.
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/devdudumuniz/smooth/releases/download/v0.3.0/anton.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/anton.exe".into()), None);
         assert_eq!(answer(|v| v["prerelease"] = true.into()), None);
         assert_eq!(answer(|v| v["assets"][0]["name"] = "smooth-arm64.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/devdudumuniz/smooth-shell/releases/download/v0.3.0/dmpulse.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/devdudumuniz/smooth/releases/download/v0.3.0/dmpulse.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/devdudumuniz/smooth-shell/releases/download/v0.3.0/anton.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/devdudumuniz/anton-desktop/releases/download/v0.3.0/anton.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]

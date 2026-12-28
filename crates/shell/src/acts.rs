@@ -27,6 +27,62 @@ pub struct At {
 }
 
 impl App {
+    pub fn sync_voice(&mut self) {
+        self.st.voice_listening = false;
+        if let Some(listener) = &self.voice {
+            self.voice_restart = self.st.cfg.ai.voice;
+            listener.stop();
+            self.st.voice_status = if self.voice_restart { "Reiniciando escuta local…" } else { "Microfone desligado" }.into();
+            self.dirty |= topic::ACTIVITY;
+            return;
+        }
+        self.voice_restart = false;
+        if !self.st.cfg.ai.voice { self.st.voice_status = "Microfone desligado".into(); return; }
+        self.st.voice_status = "Iniciando reconhecimento local…".into();
+        self.voice_generation = self.voice_generation.wrapping_add(1);
+        let generation = self.voice_generation;
+        let link = self.link.clone();
+        let post = std::sync::Arc::new(move |event| link.send(crate::jobs::Msg::Voice(generation, event)));
+        match smooth_platform::voice::start(self.st.cfg.ai.wake_word.clone(), post) {
+            Ok(listener) => self.voice = Some(listener),
+            Err(error) => self.st.voice_status = error,
+        }
+        self.dirty |= topic::ACTIVITY;
+    }
+    /// Only an explicit click (or opted-in voice) dispatches plain text to a selected session.
+    pub fn send_agent_command(&mut self, preset: Option<&str>) {
+        if self.st.command_pending { return; }
+        if let Some(id) = &self.st.team_task {
+            let route = self.st.team.tasks.iter().find(|t| &t.id == id).and_then(|t| t.provider.zip(t.session_id.clone()));
+            if route.is_none() || route != self.st.agent_target {
+                self.st.agent_target = None;
+                self.st.command_status = "Tarefa sem destino confirmado. Selecione-a novamente.".into();
+                self.dirty |= topic::ACTIVITY;
+                return;
+            }
+        }
+        if !self.st.cfg.ai.execution {
+            self.st.command_status = "Ative os comandos no menu IA".into();
+        } else if let Some((provider, id)) = self.st.agent_target.clone() {
+            let session = self.st.agent_sessions.sessions.iter().find(|s| s.provider == provider && s.id == id).cloned();
+            if let Some(session) = session {
+                let text = preset.unwrap_or(self.st.draft(Field::AgentCommand)).trim();
+                if text.is_empty() || text.len() > 8192 {
+                    self.st.command_status = "Escreva uma instrução de até 8 KiB".into();
+                } else {
+                    let task = self.st.team_task.as_ref().and_then(|id| self.st.team.tasks.iter().find(|t| &t.id == id));
+                    let prompt = match task {
+                        Some(task) => format!("Tarefa selecionada: {}\n\n{}", task.title, text),
+                        None => text.to_owned(),
+                    };
+                    self.st.command_pending = true;
+                    self.st.command_status = "Aguardando confirmação do agente…".into();
+                    jobs::agent_command(&self.link, self.st.cfg.ai.codex_cli.clone().into(), session, prompt);
+                }
+            } else { self.st.command_status = "A sessão não está mais no catálogo; selecione-a novamente".into(); }
+        } else { self.st.command_status = "Selecione uma sessão para receber a instrução".into(); }
+        self.dirty |= topic::ACTIVITY;
+    }
     pub fn show_desktop(&mut self) {
         self.close(false);
         if !taskbar::toggle_desktop() {
@@ -141,6 +197,40 @@ impl App {
                     }
                 }
             }
+            Act::SelectAgentSession(provider, id) => {
+                if self.st.cfg.home.sessions && self.st.agent_sessions.sessions.iter().any(|s| s.provider == provider && s.id == id) {
+                    self.st.agent_target = Some((provider, id));
+                    self.st.team_task = None;
+                    self.st.command_status.clear();
+                    self.dirty |= topic::ACTIVITY;
+                }
+            }
+            Act::SelectTeamTask(id) => {
+                if let Some(task) = self.st.team.tasks.iter().find(|t| t.id == id) {
+                    self.st.agent_target = task.provider.zip(task.session_id.clone());
+                    self.st.team_task = Some(id);
+                    self.st.command_status.clear();
+                    self.dirty |= topic::ACTIVITY;
+                }
+            }
+            Act::TeamCompleted(done) => { self.st.team_completed = done; self.st.team_page = 0; self.dirty |= topic::ACTIVITY; }
+            Act::HomeTasks(tasks) => { self.st.home_tasks = tasks; self.dirty |= topic::VIEW; }
+            Act::TeamPage(delta, capacity) => {
+                let count = self.st.team.tasks.iter().filter(|t| (t.status == smooth_core::team::Status::Completed) == self.st.team_completed).count();
+                let last = count.saturating_sub(1) / capacity.max(1);
+                self.st.team_page = if delta < 0 { self.st.team_page.saturating_sub(1) } else { self.st.team_page.saturating_add(1).min(last) };
+                self.dirty |= topic::ACTIVITY;
+            }
+            Act::OpenTeamTasks => {
+                let path = smooth_platform::team::todo_path();
+                if path.is_file() { util::open(&path.to_string_lossy()); }
+                else { self.st.command_status = "Publique team.json e use Exportar todo.md".into(); self.dirty |= topic::ACTIVITY; }
+            }
+            Act::ExportTeamTasks => jobs::export_team(&self.link, self.st.team.clone()),
+            Act::AgentContinue => self.send_agent_command(Some("Continue a tarefa a partir do último ponto seguro. Preserve os gates, bloqueios e autorizações existentes; informe qualquer impedimento real.")),
+            Act::AgentStatus => self.send_agent_command(Some("Me entregue o status atual: tarefas concluídas, em andamento, pendências e bloqueios, com evidências e próximo passo. Apenas reporte; não inicie outra execução.")),
+            Act::AgentSend => self.send_agent_command(None),
+            Act::VoiceToggle => { self.set(|c| c.ai.voice ^= true); }
             Act::ActivityPage(delta, capacity) => {
                 let sessions = if self.st.cfg.home.sessions { self.st.agent_sessions.sessions.iter().filter(|s| self.st.activity_provider.is_none_or(|p| s.provider == p)).count() } else { 0 };
                 let published = if self.st.cfg.home.activity && self.st.activity_provider.is_none() { self.st.activity.visible(crate::views::bar::utc(&self.st)).len() } else { 0 };
@@ -572,6 +662,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::AgentCommand => self.send_agent_command(None),
             Field::Search | Field::Filter | Field::Clips => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
@@ -647,7 +738,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::BarRadius | Field::BarWidth => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::BarRadius | Field::BarWidth | Field::CodexCli | Field::WakeWord => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -657,6 +748,8 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::CodexCli => self.set(|c| c.ai.codex_cli = t.trim_matches('"').to_owned()),
+            Field::WakeWord => self.set(|c| c.ai.wake_word = smooth_core::sessions::clean_text(&t, 40)),
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

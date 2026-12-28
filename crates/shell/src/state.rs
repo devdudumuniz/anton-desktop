@@ -88,7 +88,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 10] = [Page::General, Page::Look, Page::Bar, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +116,9 @@ pub enum Field {
     /// Exact logical-pixel values for the bar editor.
     BarRadius,
     BarWidth,
+    AgentCommand,
+    CodexCli,
+    WakeWord,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -200,6 +203,17 @@ pub enum Act {
     Agent(String),
     /// An allowlisted local coding session, resolved again when clicked.
     OpenAgentSession(smooth_core::sessions::Provider, String),
+    SelectAgentSession(smooth_core::sessions::Provider, String),
+    SelectTeamTask(String),
+    TeamPage(i32, usize),
+    TeamCompleted(bool),
+    HomeTasks(bool),
+    OpenTeamTasks,
+    ExportTeamTasks,
+    AgentContinue,
+    AgentStatus,
+    AgentSend,
+    VoiceToggle,
     ActivityPage(i32, usize),
     ActivityProvider(Option<smooth_core::sessions::Provider>),
     NoteDismiss(u32),
@@ -401,6 +415,16 @@ pub struct State {
     pub agent_sessions: smooth_core::sessions::Catalog,
     pub activity_page: usize,
     pub activity_provider: Option<smooth_core::sessions::Provider>,
+    pub team: smooth_core::team::Board,
+    pub team_page: usize,
+    pub team_completed: bool,
+    pub home_tasks: bool,
+    pub agent_target: Option<(smooth_core::sessions::Provider, String)>,
+    pub team_task: Option<String>,
+    pub command_pending: bool,
+    pub command_status: String,
+    pub voice_listening: bool,
+    pub voice_status: String,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
@@ -496,6 +520,16 @@ impl State {
             agent_sessions: Default::default(),
             activity_page: 0,
             activity_provider: None,
+            team: Default::default(),
+            team_page: 0,
+            team_completed: false,
+            home_tasks: false,
+            agent_target: None,
+            team_task: None,
+            command_pending: false,
+            command_status: String::new(),
+            voice_listening: false,
+            voice_status: String::new(),
             traffic: Default::default(),
             top: vec![],
             notes: vec![],

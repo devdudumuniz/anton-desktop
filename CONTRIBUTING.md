@@ -1,68 +1,19 @@
-# Changing Smooth
+# Contribuir com o Anton
 
-Start with [docs/DESIGN.md](docs/DESIGN.md); it is short and says which rules must hold.
-Questions about the code are welcome in `#development` on [Discord](https://discord.gg/ypYdthMUR6); bugs and changes belong here on GitHub.
+O checkout operacional é único. No ANTON-254, compilação, ferramentas de projeto, formatação, lint e testes rodam exclusivamente em contêiner. Não instale Rust, Node ou compiladores no host.
 
-## Building
+Use `tools/dm-build/Invoke-SmoothBuild.ps1` com a admissão nominal vigente e uma tarefa identificada. A receita usa a imagem local imutável, rede desativada, entrada somente leitura e temporários de projeto. Não crie clones, worktrees ou builds paralelos para contornar um bloqueio.
 
-[Rust](https://rustup.rs) and the Visual Studio C++ build tools are all that is needed.
+Antes de publicar, confira o diff, execute os testes adequados à alteração e registre o SHA dos inputs e do executável. Mantenha distintos os testes Linux executados, os harnesses Windows compilados e o teste manual do aplicativo no Windows. Formatação ou lint não executados não podem ser declarados aprovados.
 
-```
-cargo build -p smooth-shell --profile fast     builds in seconds, runs like the release
-target\fast\smooth.exe --try                   beside your taskbar, no keys taken
-```
+A interface nativa deve continuar leve e utilizável com voz, execução e descoberta de fontes privadas desligadas. Permissões de leitura, comando e microfone são independentes. Não marque um comando como entregue sem confirmação do destino, nem uma tarefa como concluída por inatividade.
 
-Please use `--try` while working. If you do hide the taskbar and something goes wrong, `smooth --restore` brings it back.
+Toda mudança na barra nativa ou inicialização precisa de captura anterior, validação por hash e reversão testável. Preserve o perfil do usuário e a recuperação indispensável. Não desative proteções, reinicie o Windows ou instale um serviço adicional.
 
-## Before you send a change
+As ferramentas locais de build e o contrato de agentes estão em [AGENTS.md](AGENTS.md), [docs/ANTON-AGENTS.md](docs/ANTON-AGENTS.md) e [tools/dm-build/README.md](tools/dm-build/README.md). A arquitetura nativa é descrita em [docs/DESIGN.md](docs/DESIGN.md).
 
-```
-cargo fmt --all
-cargo clippy --workspace --all-targets
-cargo test --workspace
-```
+O repositório novo não dispara os antigos workflows de compilação e anúncio do projeto de origem. Publicação de um artefato requer uma revisão identificada e evidências reais próprias; o push de código não substitui a homologação.
 
-- Logic belongs in `core`, with a test. A bug that can be tested gets a test that failed before the fix.
-- A change to a view comes with a picture: `smooth --render home out.png`, dark and light, and once with `de` or `ru`, whose texts are
-  longer. It also says which texts did not fit.
-- Nothing may run while nothing happens. After a change to timers or animations, look at the processor time of an idle copy.
-- Anything near the taskbar must survive `taskkill /F` at any moment.
-- `unsafe` stays in `platform`, `compose` and the few window files of `shell`, close to the call that needs it.
-- Texts of the interface go through `tr("…")`. English is the key; the other languages are files in `crates/core/src/lang/`, one line each.
-  A sentence with a value in it is one text with `{}`, never pieces put together, because the order of words differs.
-- New dependencies need a reason. There are few on purpose.
+## Licenças
 
-## Languages
-
-A better translation is a change to one line in one file, and very welcome. Another language is a copy of `lang/pl.txt` and its name in
-`languages!` in `i18n.rs`; the list in the settings, the detection of the language of Windows and `--render` pick it up, and a test checks that the file has
-everything the others have. At the top of a file:
-
-- `@tags`: what Windows calls the language, such as `zh-TW|zh-HK`. Only needed when it is not the name of the file.
-- `@plural`: how many forms a number has: `one`, `one-other`, `french`, `czech`, `polish` or `east-slavic`. The texts with `one|many` as the key need as many forms.
-  The number goes in front, or where a form has `{}`.
-- `@long_date`, `@month_year`, `@months` (as in a date), `@months_nominative` (on their own), `@days`, `@days_short`, `@units`.
-- `@add_…`: words that are understood when somebody adds an appointment or starts a timer, with commas between them. `@add_short` are those names of days
-  that are also ordinary words, `@add_joiners` the words in front of a day or a time ("on", "at"), `@add_at` those of them that only stand before a time.
-
-Look at the result with `smooth --render settings-general out.png de`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`.
-The command names the texts that were cut.
-
-## Making a release
-
-1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md). It is the text of the release and what people read before they update.
-   Use headings, lists and plain sentences; the program shows nothing else.
-2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
-3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
-
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds, publishes and tells the Discord server. Every copy of Smooth offers the new version within six hours,
-so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
-
-## Reporting a problem
-
-Say which build of Windows you have (`winver`), how many screens and at what scaling, and whether it also happens with `--try`. If Smooth ended by itself,
-add `%LOCALAPPDATA%\Smooth\crash.txt`.
-
-## Licence
-
-Contributions to `motion`, `shapes` and `compose` are under MIT or Apache-2.0, at the choice of whoever uses them; everything else is under GPL-3.0.
+Preserve [NOTICE.md](NOTICE.md) e as licenças existentes: aplicação GPL-3.0-only; componentes motion/shapes/compose sob suas licenças MIT/Apache-2.0.

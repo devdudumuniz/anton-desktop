@@ -38,6 +38,10 @@ pub enum Msg {
     /// Activity explicitly published to our own data folder, never discovered in other apps.
     Activity(smooth_core::activity::Feed),
     SessionCatalog(smooth_core::sessions::Catalog),
+    Team(smooth_core::team::Board),
+    TeamExport(Result<std::path::PathBuf, String>),
+    AgentDelivery(smooth_core::sessions::Provider, String, smooth_platform::agent_control::Delivery),
+    Voice(u64, smooth_platform::voice::VoiceEvent),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -198,13 +202,31 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 }
 
 #[derive(Clone, Copy)]
+pub enum StatsTop {
+    Cpu,
+    Memory,
+    Both,
+}
+
+#[derive(Clone, Copy)]
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
-    pub top: Option<bool>,
+    pub top: Option<StatsTop>,
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
+/// Retain both leaders from one per-process sample. Sampling twice would replace the CPU baseline
+/// before the second ranking. The sampler has already grouped instances by executable path.
+fn both_top(all: Vec<os::stats::Process>, count: usize) -> Vec<os::stats::Process> {
+    let mut cpu: Vec<_> = (0..all.len()).collect();
+    cpu.sort_by(|&a, &b| all[b].cpu.total_cmp(&all[a].cpu).then_with(|| all[b].memory.cmp(&all[a].memory)).then_with(|| all[a].exe.cmp(&all[b].exe)));
+    let mut memory = cpu.clone();
+    memory.sort_by(|&a, &b| all[b].memory.cmp(&all[a].memory).then_with(|| all[b].cpu.total_cmp(&all[a].cpu)).then_with(|| all[a].exe.cmp(&all[b].exe)));
+    let mut seen = std::collections::HashSet::new();
+    cpu.into_iter().take(count).chain(memory.into_iter().take(count)).filter_map(|i| seen.insert(all[i].exe.to_ascii_lowercase()).then(|| all[i].clone())).collect()
+}
+
+/// Measures the computer when asked; process rankings are collected only while their widget is open.
 pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
     let link = link.clone();
@@ -216,7 +238,9 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             }
             let now = s.sample(ask.disks, ask.disk_activity);
             let list = match ask.top {
-                Some(m) => Some(s.top(6, m)),
+                Some(StatsTop::Cpu) => Some(s.top(6, false)),
+                Some(StatsTop::Memory) => Some(s.top(6, true)),
+                Some(StatsTop::Both) => Some(both_top(s.top(usize::MAX, false), 6)),
                 None => {
                     s.clear_top();
                     None
@@ -226,6 +250,36 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod resource_ranking_tests {
+    use super::*;
+
+    fn process(exe: &str, cpu: f32, memory: u64) -> os::stats::Process {
+        os::stats::Process { exe: exe.into(), cpu, memory }
+    }
+
+    #[test]
+    fn both_rankings_keep_each_leader_without_sending_all_processes() {
+        let mut all: Vec<_> = (0..6).map(|i| process(&format!(r"C:\Cpu\app{i}.exe"), (6 - i) as f32 / 100.0, i + 1)).collect();
+        all.extend((0..6).map(|i| process(&format!(r"C:\Ram\app{i}.exe"), 0.0, 1000 + i)));
+        all.extend((0..100).map(|i| process(&format!(r"C:\Other\app{i}.exe"), 0.0, 0)));
+        let selected = both_top(all, 6);
+        assert_eq!(selected.len(), 12);
+        for i in 0..6 {
+            assert!(selected.iter().any(|p| p.exe == format!(r"C:\Cpu\app{i}.exe")));
+            assert!(selected.iter().any(|p| p.exe == format!(r"C:\Ram\app{i}.exe")));
+        }
+    }
+
+    #[test]
+    fn a_shared_leader_is_not_duplicated_and_path_identity_is_preserved() {
+        let all = vec![process(r"C:\Apps\same.exe", 0.8, 100), process(r"D:\Other\same.exe", 0.1, 90)];
+        assert_eq!(both_top(all.clone(), 1).len(), 1);
+        assert_eq!(both_top(all, 2).len(), 2, "same filename at different paths is not one program");
+        assert!(both_top(vec![process("one.exe", 0.0, 1)], 0).is_empty());
+    }
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);
@@ -449,6 +503,34 @@ pub fn sessions(link: &Link) {
         }
         let _done = Done;
         link.send(Msg::SessionCatalog(os::sessions::read()));
+    });
+}
+pub fn team(link: &Link) {
+    let link = link.clone();
+    thread("team-tasks", move || {
+        let mut board = os::team::read();
+        for task in os::team_sources::claude_tasks() {
+            if let Some(at) = board.tasks.iter().position(|row| row.id == task.id) {
+                // Markdown can contain a prior export. The live structured source wins.
+                board.tasks[at] = task;
+                continue;
+            }
+            if board.tasks.len() >= smooth_core::team::MAX_TASKS { break; }
+            board.tasks.push(task);
+        }
+        if !board.tasks.is_empty() { board.note.clear(); }
+        link.send(Msg::Team(board));
+    });
+}
+pub fn export_team(link: &Link, board: smooth_core::team::Board) {
+    let link = link.clone();
+    thread("team-export", move || link.send(Msg::TeamExport(os::team::export(&board))));
+}
+pub fn agent_command(link: &Link, cli: PathBuf, session: smooth_core::sessions::Session, prompt: String) {
+    let link = link.clone();
+    thread("agent-command", move || {
+        let result = os::agent_control::send(&cli, &session, &prompt);
+        link.send(Msg::AgentDelivery(session.provider, session.id, result));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

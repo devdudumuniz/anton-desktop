@@ -1,3 +1,13 @@
+## 0.7.0
+
+- Identidade Anton e repositório independente.
+- Menu IA unificado e painel dedicado às sessões, tarefas e ações da equipe.
+- Quadro de pendências/conclusões publicado em team.json ou todo.md, com importação opcional das tarefas estruturadas do Claude Code.
+- Comandos explícitos para o Codex pelo proxy oficial; entrega real condicionada ao servidor local disponível e ao ACK.
+- Voz local opcional, desligada por padrão, sem modelos extras ou serviço; requer reconhecedor SAPI pt-BR instalado.
+- CPU/RAM unificados, com gráficos e listas dos maiores consumidores, e ícones sem fundo colorido no movimento.
+- Recuperação da barra nativa e inicialização por usuário, com identidade de startup capturada e validada.
+
 # Changes
 
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for

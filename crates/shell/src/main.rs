@@ -27,11 +27,11 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
-const HELP: &str = "dmpulse [option]
+const HELP: &str = "Anton [option]
   (nothing)     open the local dashboard without taking over the Windows taskbar
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --desktop     start only the dock and reapply native Windows auto-hide at login
-  --home        open the local CPU, memory and activity dashboard in trial mode
+  --home        open the local Anton dashboard in trial mode
   --shell       start with the configured taskbar and shortcut preferences
   --quit        end the running copy
   --restore     bring the Windows taskbar back
