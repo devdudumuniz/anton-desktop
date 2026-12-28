@@ -162,6 +162,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Record time per application only after the user opts in.
+    pub screen_time: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,6 +232,10 @@ impl Bar {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    /// Local processor and memory cards.
+    pub resources: bool,
+    /// Activity explicitly published to our local activity.json feed.
+    pub activity: bool,
     pub media: bool,
     pub timer: bool,
     pub stash: bool,
@@ -305,18 +311,19 @@ pub struct Ai {
 impl Default for General {
     fn default() -> Self {
         Self {
-            language: crate::i18n::AUTO.into(),
+            language: "pt".into(),
             name: String::new(),
             size: Size::Normal,
-            replace_taskbar: true,
-            win_key: true,
-            alt_tab: true,
-            media_keys: true,
-            clips_key: true,
+            replace_taskbar: false,
+            win_key: false,
+            alt_tab: false,
+            media_keys: false,
+            clips_key: false,
             clock: Clock::Auto,
             week_starts_monday: true,
-            welcomed: false,
-            updates: true,
+            welcomed: true,
+            updates: false,
+            screen_time: false,
         }
     }
 }
@@ -340,13 +347,13 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Memory, Cpu, Status, Pill, Apps],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
-            reserve_space: true,
-            icon_size: 26.0,
+            reserve_space: false,
+            icon_size: 24.0,
             magnify: true,
             middle_click_closes: false,
             labels: true,
@@ -361,7 +368,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { resources: true, activity: true, media: false, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -371,12 +378,12 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: false, recent: false, all_apps: true }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: false, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -386,16 +393,20 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: false }
     }
 }
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: false, claude: false, codex: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: false, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
+    /// With no opted-in source, do not even discover account files.
+    pub fn enabled(&self) -> bool {
+        self.t3 || self.claude || self.codex || !self.sources.is_empty()
+    }
     /// What to show for a limit of which this share, 0–1, is used.
     pub fn shown(&self, used: f32) -> f32 {
         match self.count {
@@ -456,7 +467,7 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 24.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -480,6 +491,34 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_profile_requires_opt_in_for_private_sources_and_shell_shortcuts() {
+        // Even a partial or malformed configuration must retain the local-only starting profile.
+        for text in ["", "[home]\nresources = true", "not toml ["] {
+            let c = Config::parse(text);
+            assert_eq!(c.general.language, "pt");
+            assert_eq!(c.bar.icon_size, 24.0);
+            assert_eq!(c.bar.order, [Island::Memory, Island::Cpu, Island::Status, Island::Pill, Island::Apps]);
+            assert!(c.home.resources && c.home.activity);
+            assert!(!c.home.media && !c.home.timer && !c.home.stash && !c.home.todo && !c.home.calendar);
+            assert!(!c.reads_notifications() && !c.feeds.clipboard && !c.alerts.shots);
+            assert!(!c.general.updates && !c.general.screen_time);
+            assert!(!c.general.replace_taskbar && !c.general.win_key && !c.general.alt_tab && !c.general.clips_key && !c.general.media_keys);
+            assert!(!c.ai.enabled());
+            assert!(c.feeds.github.is_empty() && c.feeds.calendars.is_empty() && c.weather.town.is_none());
+        }
+    }
+
+    #[test]
+    fn explicit_opt_ins_and_local_cards_round_trip() {
+        let c = Config::parse("[general]\nscreen_time = true\n[ai]\ncodex = true\n[home]\nactivity = false\nresources = false\n");
+        assert!(c.general.screen_time && c.ai.enabled());
+        assert!(!c.home.resources && !c.home.activity);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        let c = Config::parse("[ai]\nsources = [\"my-own-limits.json\"]\n");
+        assert!(c.ai.enabled());
+    }
+
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

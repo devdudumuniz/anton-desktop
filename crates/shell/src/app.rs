@@ -39,6 +39,8 @@ pub enum Tick {
     Minute,
     Second,
     Stats,
+    /// Read only the explicit local activity feed, while Home is visible.
+    Activity,
     /// Something the pill shows has run out.
     Pill,
     Windows,
@@ -145,6 +147,8 @@ impl Services {
 pub struct Run {
     /// Beside the Windows taskbar: no keys taken, nothing hidden.
     pub trial: bool,
+    /// Open the local dashboard as an ordinary, reachable app window.
+    pub home: bool,
     /// Never take the keyboard; for automatic checks.
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
@@ -258,10 +262,14 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
-        st.stash = store::load(&file("stash.json"));
-        st.screen = store::load(&file("screen.json"));
+        if st.cfg.feeds.clipboard {
+            st.stash = store::load(&file("stash.json"));
+        }
+        if st.cfg.general.screen_time {
+            st.screen = store::load(&file("screen.json"));
+        }
         st.battery = power::battery();
-        st.claude_ready = crate::install::claude_ready();
+        st.claude_ready = st.cfg.ai.claude && crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -355,7 +363,9 @@ impl App {
             a.at(t, now);
         }
         a.arrived();
-        if !a.st.cfg.general.welcomed && !run.hands_off {
+        if run.home && !run.hands_off {
+            a.open(What::Home, None, None);
+        } else if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
         Ok(a)
@@ -488,12 +498,13 @@ impl App {
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = home && self.st.cfg.home.resources || widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -509,8 +520,14 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
+        if home && self.st.cfg.home.activity {
+            if !self.waiting(Tick::Activity) {
+                self.after(Tick::Activity, 2000);
+            }
+        } else {
+            self.cancel(Tick::Activity);
+        }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
@@ -575,6 +592,14 @@ impl App {
                     },
                 };
                 let _ = self.to.stats.send(ask);
+            }
+            Tick::Activity => {
+                if self.st.cfg.home.activity && self.panel() == Some(&What::Home) {
+                    jobs::activity(&self.link);
+                    // A feed can expire without its file changing.
+                    self.dirty |= topic::ACTIVITY;
+                    self.after(Tick::Activity, 2000);
+                }
             }
             Tick::Pill => {
                 let now = Instant::now();
@@ -673,8 +698,16 @@ impl App {
                 }
             }
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                if self.st.cfg.ai.enabled() {
+                    jobs::limits(&self.link, &self.st.cfg.ai);
+                    self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                } else {
+                    self.st.accounts.clear();
+                    self.st.found = jobs::Found::default();
+                    self.st.claude_ready = false;
+                    self.used_up.clear();
+                    self.dirty |= topic::LIMITS;
+                }
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -812,6 +845,7 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
+            Ev::Call(Call::Home) => self.open(What::Home, None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
@@ -996,7 +1030,7 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
+                if !self.run.trial && st.cfg.general.replace_taskbar {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
                 }
@@ -1015,6 +1049,13 @@ impl App {
                     st.top = t;
                 }
                 self.dirty |= topic::STATS;
+            }
+            Msg::Activity(feed) => {
+                if st.cfg.home.activity {
+                    st.activity = feed;
+                    // Freshness changes with time even when the publication itself is unchanged.
+                    self.dirty |= topic::ACTIVITY;
+                }
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -1112,6 +1153,10 @@ impl App {
                 self.dirty |= topic::GITHUB;
             }
             Msg::Limits(accounts, found) => {
+                // A result started before opt-out must not repopulate account state.
+                if !st.cfg.ai.enabled() {
+                    return;
+                }
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
                     self.used_up.retain(|(id, _, _), _| id != "codex");
@@ -1588,6 +1633,9 @@ impl App {
         let now = util::now();
         let secs = now - self.used.1;
         self.used.1 = now;
+        if !self.st.cfg.general.screen_time {
+            return;
+        }
         if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !self.used.0.is_empty() {
             let id = self.used.0.clone();
             self.st.screen.add(self.st.today(), &id, secs);
@@ -1666,6 +1714,10 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
+        let dashboard = matches!(what, What::Home | What::Settings(_));
+        for s in &self.screens {
+            win::dashboard(s.input, dashboard && s.m.id == monitor);
+        }
         if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
@@ -1708,6 +1760,12 @@ impl App {
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                if self.st.cfg.home.resources {
+                    self.later(Tick::Stats, 0);
+                }
+                if self.st.cfg.home.activity {
+                    self.later(Tick::Activity, 0);
+                }
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
@@ -1740,7 +1798,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
-                self.st.claude_ready = crate::install::claude_ready();
+                self.st.claude_ready = self.st.cfg.ai.claude && crate::install::claude_ready();
             }
             _ => {}
         }
@@ -1751,6 +1809,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        for s in &self.screens {
+            win::dashboard(s.input, false);
+        }
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -2142,6 +2203,23 @@ impl App {
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
+        }
+        if now.feeds.clipboard && !was.feeds.clipboard {
+            // Opting in later must restore the user's saved stash before new copies are added.
+            self.st.stash = store::load(&file("stash.json"));
+            self.dirty |= topic::LISTS;
+        }
+        if was.general.screen_time != now.general.screen_time {
+            self.used = (self.st.owner.get(&self.st.active).cloned().filter(|_| now.general.screen_time).unwrap_or_default(), util::now());
+            if now.general.screen_time {
+                self.st.screen = store::load(&file("screen.json"));
+                self.dirty |= topic::SCREEN;
+            }
+        }
+        if !now.home.activity {
+            self.st.activity = smooth_core::activity::Feed::default();
+        } else if !was.home.activity && self.panel() == Some(&What::Home) {
+            self.later(Tick::Activity, 0);
         }
         if was.weather.town != now.weather.town {
             self.st.weather = None;

@@ -1,8 +1,9 @@
-//! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+//! The pill's main panel, including real system resources and explicitly published work.
+use super::bar::{greeting, load_color, music_color, percent, utc};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
+use smooth_core::activity::{Freshness, Phase as ActivityPhase};
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
 use smooth_core::stash::StashKind;
@@ -11,6 +12,10 @@ use smooth_core::{rect, Rect};
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+const RESOURCES: f32 = 100.0;
+const ACTIVITY: f32 = 196.0;
+const ACTIVITY_ROW: f32 = 42.0;
+const ACTIVITY_ROWS: usize = 3;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -40,7 +45,13 @@ fn agenda_height(st: &State) -> f32 {
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
-    let mut y = PAD + 50.0 + 12.0;
+    let mut y = PAD * 2.0 + 50.0 + 12.0;
+    if h.resources {
+        y += RESOURCES + 10.0;
+    }
+    if h.activity {
+        y += ACTIVITY + 10.0;
+    }
     if h.media && st.track.is_some() {
         y += 116.0 + 10.0;
     }
@@ -53,7 +64,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.calendar {
         y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
     }
-    (W, y.min(ctx.h - 24.0))
+    (W.min((ctx.w - 24.0).max(240.0)), y.min((ctx.h - 24.0).max(128.0)))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -78,15 +89,26 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    if h.media && st.track.is_some() {
+    if h.resources && a.h >= RESOURCES {
+        resources(ui, a.cut_top(RESOURCES));
+        a.cut_top(10.0);
+    }
+    if h.activity && a.h >= 128.0 {
+        let height = ACTIVITY.min(a.h);
+        activity(ui, a.cut_top(height));
+        a.cut_top(10.0);
+    }
+    // The native panel can be shorter on small screens. Keep its priority cards inside the
+    // available area instead of drawing fixed-height optional sections past the window edge.
+    if h.media && st.track.is_some() && a.h >= 116.0 {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
     }
-    if h.timer {
+    if h.timer && a.h >= 52.0 {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
     }
-    if let Some(on) = tab(st) {
+    if let Some(on) = tab(st).filter(|_| a.h >= 176.0) {
         let items: Vec<_> = tabs(st)
             .into_iter()
             .map(|t| {
@@ -100,7 +122,8 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        let list_height = LIST.min((a.h - 10.0).max(120.0));
+        let mut list = a.cut_top(list_height);
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
@@ -123,8 +146,92 @@ pub fn draw(ui: &mut Ui) {
             ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
         }
     }
-    if h.calendar {
-        calendar(ui, a);
+    let calendar_height = 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0;
+    if h.calendar && a.h >= calendar_height {
+        calendar(ui, a.cut_top(calendar_height));
+    }
+}
+
+/// No generated history or inferred activity: both values come from the OS sampler.
+fn resources(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let columns = r.columns(2, 10.0);
+    let sampled = st.stats.mem_total > 0;
+    for (i, card) in columns.into_iter().enumerate() {
+        ui.card(card);
+        let a = card.inset(12.0, 10.0);
+        let title = rect(a.x + 23.0, a.y, (a.w - 23.0).max(0.0), 18.0);
+        ui.p.icon(if i == 0 { g::CPU } else { g::MEMORY }, rect(a.x, a.y, 16.0, 18.0), 14.0, c.dim);
+        ui.text(if i == 0 { tr("Processor") } else { tr("Memory") }, title, 12.0, 600, c.dim);
+        let value = rect(a.x, a.y + 21.0, a.w, 30.0);
+        if !sampled {
+            ui.text("—", value, 25.0, 600, c.faint);
+            ui.text(tr("Waiting for a sample"), rect(a.x, a.y + 56.0, a.w, 18.0), 10.5, 400, c.faint);
+            continue;
+        }
+        if i == 0 {
+            let cpu = st.stats.cpu.clamp(0.0, 1.0);
+            ui.text(&percent(cpu), value, 25.0, 600, c.text);
+            let history: Vec<_> = st.cpu.iter().copied().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0)).collect();
+            let graph = rect(a.x, a.y + 55.0, a.w, 23.0);
+            if history.len() > 1 {
+                ui.p.chart(graph, &history, 1.6, load_color(&c, cpu), true);
+            } else {
+                ui.text(tr("Collecting samples"), graph, 10.5, 400, c.faint);
+            }
+        } else {
+            let fraction = (st.stats.mem_used as f32 / st.stats.mem_total as f32).clamp(0.0, 1.0);
+            ui.text(&percent(fraction), value, 25.0, 600, c.text);
+            ui.text(&format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total)), rect(a.x, a.y + 51.0, a.w, 18.0), 10.5, 400, c.dim);
+            let track = rect(a.x, a.y + 74.0, a.w, 4.0);
+            ui.p.fill(track, 2.0, c.track);
+            if fraction > 0.0 {
+                ui.p.fill(rect(track.x, track.y, track.w * fraction, track.h), 2.0, load_color(&c, fraction));
+            }
+        }
+    }
+}
+
+fn activity(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let snapshot = st.activity.snapshot(utc(st));
+    ui.card(r);
+    let mut a = r.inset(12.0, 12.0);
+    let mut head = a.cut_top(26.0);
+    ui.p.icon(g::CODE, head.cut_left(17.0), 14.0, c.dim);
+    head.cut_left(7.0);
+    ui.right(&snapshot.activities.len().to_string(), head.cut_right(34.0), 12.0, 600, c.dim);
+    ui.text(tr("Activity"), head, 13.0, 600, c.text);
+    if snapshot.activities.is_empty() {
+        let (title, hint) = match snapshot.freshness {
+            Freshness::Unpublished => (tr("No activity published"), tr("Publish activity.json to show active tasks")),
+            Freshness::Unavailable => (tr("Activity unavailable"), tr("Waiting for a valid local activity file")),
+            Freshness::Stale => (tr("Activity expired"), tr("Waiting for a fresh heartbeat")),
+            Freshness::Future => (tr("Clock mismatch"), tr("Check the publisher's clock")),
+            Freshness::Fresh => (tr("No activity published"), tr("Only running or waiting tasks are shown")),
+        };
+        ui.empty(a, g::CODE, title, hint);
+        return;
+    }
+    let footer = a.cut_bottom(20.0);
+    let count = ((a.h / ACTIVITY_ROW).floor() as usize).min(ACTIVITY_ROWS).min(snapshot.activities.len());
+    for item in snapshot.activities.iter().take(count) {
+        let row = a.cut_top(ACTIVITY_ROW);
+        let waiting = item.state == ActivityPhase::Waiting;
+        let state = if waiting { tr("Waiting") } else { tr("Running") };
+        let ink = if waiting { c.warn } else { c.good };
+        let badge_w = (ui.p.measure(state, 10.5, 600) + 16.0).min(row.w * 0.4);
+        let badge = rect(row.right() - badge_w, row.y, badge_w, 21.0);
+        ui.p.fill(badge, 8.0, ink.alpha(0.13));
+        ui.center(state, badge, 10.5, 600, ink);
+        ui.text(&item.agent, rect(row.x, row.y, (row.w - badge_w - 10.0).max(0.0), 20.0), 12.5, 600, c.text);
+        ui.text(&item.task, rect(row.x, row.y + 20.0, row.w, 18.0), 11.5, 400, c.dim);
+    }
+    let hidden = snapshot.activities.len() - count;
+    if hidden > 0 {
+        ui.text(&format!("+{hidden} {}", tr("more active tasks")), footer, 10.5, 400, c.dim);
+    } else {
+        ui.text(tr("Heartbeat: up to 120 s"), footer, 10.5, 400, c.faint);
     }
 }
 

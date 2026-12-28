@@ -73,6 +73,7 @@ pub enum Ev {
 pub enum Call {
     Show = 1,
     Quit = 2,
+    Home = 3,
 }
 
 thread_local! {
@@ -276,7 +277,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
+            _ if m == call && call != 0 => push(Ev::Call(match w.0 {
+                2 => Call::Quit,
+                3 => Call::Home,
+                _ => Call::Show,
+            })),
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
@@ -418,6 +423,22 @@ pub fn focus(h: isize) {
     unsafe {
         smooth_platform::util::foreground(hwnd(h));
         let _ = SetFocus(Some(hwnd(h)));
+    }
+}
+
+/// An explicitly opened dashboard/settings panel has a normal application identity.
+/// The collapsed bar keeps its original non-activating tool-window behaviour.
+pub fn dashboard(h: isize, on: bool) {
+    unsafe {
+        let h = hwnd(h);
+        let old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let managed = WS_EX_APPWINDOW.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+        let desired = (old & !managed) | if on { WS_EX_APPWINDOW.0 } else { WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 };
+        if old != desired {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, desired as isize);
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        let _ = SetWindowTextW(h, if on { w!("Smooth DM — Painel local") } else { w!("Smooth") });
     }
 }
 pub fn held(k: VIRTUAL_KEY) -> bool {

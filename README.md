@@ -1,3 +1,18 @@
+# Smooth DM
+
+Fork de [fursonek/smooth](https://github.com/fursonek/smooth), com painel local de **CPU, RAM e atividade publicada de agentes/tarefas**. Preserva as licenças e a autoria upstream.
+
+- Abra `smooth.exe --home` para o painel inicial em modo de teste: barra nativa e atalhos do Windows preservados.
+- Preferências separadas em `%LOCALAPPDATA%\SmoothDM`; `SMOOTH_HOME` permite uma pasta isolada.
+- Perfil inicial em português, ícones 24 px. Integrações de contas, limites de IA, clipboard, notificações, tempo de uso e atualização automática desligadas.
+- A atividade vem exclusivamente de `activity.json`: nenhuma conversa ou credencial é lida. Sem uma publicação válida e recente, o painel informa isso. Não deduz trabalho pela existência de um processo.
+- [Como criar seus cards e publicar atividade](docs/DESKTOP-DM.md) · [Compilar em Docker](tools/dm-build/README.md).
+- [Validação da primeira compilação](docs/VALIDATION.md): testes e build aprovados; aceite visual Windows pendente.
+
+A documentação original abaixo descreve o projeto upstream e seus recursos opcionais. Os padrões deste fork são os descritos acima. Os links de download upstream não contêm nossas modificações.
+
+---
+
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>

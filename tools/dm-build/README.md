@@ -1,0 +1,48 @@
+# Build no ANTON-254
+
+Nenhuma toolchain é instalada ou executada no host Windows. O executável é gerado
+em Linux/MinGW dentro do Docker Desktop Hyper-V, usando o target Rust
+`x86_64-pc-windows-gnu`. O Windows serve para o teste visual do `.exe` gerado.
+
+## Preparar a imagem
+
+Na raiz canônica `D:\dm-hub\apps\smooth`, o provisionamento da imagem usa rede
+para Debian, Rust e dependências públicas do `Cargo.lock`. Não compila o programa
+e não inclui dados ou configurações de usuário.
+
+```powershell
+docker build --progress=plain --file tools/dm-build/Dockerfile `
+    --tag smooth-toolchain:rust-1.100-mingw-20261228 .
+```
+
+O Dockerfile fixa o digest da imagem Rust e usa `cargo fetch --locked`. As versões
+dos pacotes Debian são registradas no log de provisionamento. A preparação de
+28/12/2026 está em `D:\dm-hub\temp\smooth\build-20261228`.
+
+## Testar e compilar
+
+Depois de revisar e estabilizar a árvore que será construída:
+
+```powershell
+& .\tools\dm-build\Invoke-SmoothBuild.ps1
+```
+
+O script chama exclusivamente o executor canônico
+`D:\dm-hub\tools\execution\Invoke-DmDockerJob.ps1`, com rede `none`, fonte somente
+leitura, quatro CPUs, limite de 10 GiB de RAM e saída em temporários de `smooth`.
+O cache Cargo copiado da imagem e o target ficam em
+`D:\dm-hub\temp\smooth\build-20261228\cache`; não há volumes anônimos ou estado
+único dentro do contêiner. O script exige 22 GiB livres antes do build para
+preservar a reserva de 20 GiB após a operação.
+
+`build.sh` executa os testes de `smooth-core`, `smooth-motion` e `smooth-shapes`
+em Linux, gera o release Windows com as dependências bloqueadas e offline,
+confirma que há um PE não vazio com manifesto `asInvoker` e `uiAccess=false`,
+e grava o dump PE, hashes de entradas, versões das ferramentas e SHA-256 do
+executável em `artifacts` do job. Os testes de plataforma/GUI Windows não são
+executáveis em Linux e permanecem parte da homologação visual no host.
+
+Sucesso de Cargo não basta: confirme `ExitCode=0`, `Capture=true`, `Verified=true`,
+ID completo e finalização no recibo do wrapper. Preserve os artefatos e caches;
+não os exclua sem validação e autorização do titular. Uma compilação nova também
+exige Defender, fluxo normal do SmartScreen e confirmação visual antes de uso.

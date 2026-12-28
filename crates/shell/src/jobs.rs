@@ -35,6 +35,8 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    /// Activity explicitly published to our own data folder, never discovered in other apps.
+    Activity(smooth_core::activity::Feed),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -404,15 +406,47 @@ pub fn agents(link: &Link) {
         link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
     });
 }
+/// A bounded, read-only local feed. No account discovery, process inference or network request.
+pub fn activity(link: &Link) {
+    use smooth_core::activity::{Feed, MAX_BYTES};
+    use std::io::Read;
+    let link = link.clone();
+    thread("activity", move || {
+        let path = data_dir().join("activity.json");
+        let feed = (|| -> std::io::Result<Feed> {
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Feed::default()),
+                Err(e) => return Err(e),
+            };
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_BYTES as u64 {
+                return Ok(Feed::unavailable());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > MAX_BYTES {
+                return Ok(Feed::unavailable());
+            }
+            Ok(std::str::from_utf8(&bytes).ok().and_then(|text| Feed::parse(text).ok()).unwrap_or_else(Feed::unavailable))
+        })()
+        .unwrap_or_else(|_| Feed::unavailable());
+        link.send(Msg::Activity(feed));
+    });
+}
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+    if !cfg.enabled() {
+        link.send(Msg::Limits(vec![], Found::default()));
+        return;
+    }
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
-        let f = claude_file();
-        let app = claude_app_file();
-        let claude = app.is_some();
+        let mut claude = false;
         let mut all = vec![];
         if cfg.claude {
+            let f = claude_file();
+            let app = claude_app_file();
+            claude = app.is_some();
             all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
             all.extend(app.and_then(claude_app));
         }
@@ -421,15 +455,13 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         if let Some(home) = &home {
             all.extend(codex(home.join("sessions"), codex_since));
         }
-        let files = t3_files();
+        let files = cfg.t3.then(t3_files).flatten();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
         let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
-        if cfg.t3 {
-            all.extend(t3);
-        }
+        all.extend(t3);
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
                 true => usage::own(&fetched(s), s, os::util::now()),
