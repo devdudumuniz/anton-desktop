@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Bar;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -377,6 +378,20 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::BarWidthAuto => {
+                self.set_field(None);
+                self.st.bar_error = None;
+                self.set(|c| c.bar.width = 0.0);
+                self.sync_bar_fields();
+                self.dirty |= topic::VIEW;
+            }
+            Act::ResetBarShape => {
+                self.set_field(None);
+                self.st.bar_error = None;
+                self.set(|c| c.bar.reset_shape());
+                self.sync_bar_fields();
+                self.dirty |= topic::VIEW;
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -607,7 +622,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::BarRadius | Field::BarWidth => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -621,6 +636,19 @@ impl App {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::BarRadius | Field::BarWidth => {
+                let value = if f == Field::BarRadius { Bar::parse_corner_radius(&t) } else { Bar::parse_width(&t) };
+                match value {
+                    Some(value) => {
+                        self.st.bar_error = None;
+                        self.set(|c| if f == Field::BarRadius { c.bar.corner_radius = value } else { c.bar.width = value });
+                    }
+                    None => {
+                        self.st.bar_error = Some(f);
+                        self.dirty |= topic::VIEW;
+                    }
+                }
             }
             _ => {}
         }

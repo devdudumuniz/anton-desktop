@@ -5,10 +5,10 @@ param(
     [string]$ArchiveRoot = 'D:\dm-hub\temp\smooth'
 )
 $ErrorActionPreference = 'Stop'
-$install = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\SmoothDM'))
-$prefs = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'SmoothDM'))
-$shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Smooth DM.lnk'
-$exe = Join-Path $install 'smooth.exe'
+$install = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\DMPulse'))
+$prefs = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'DMPulse'))
+$shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'DM Pulse.lnk'
+$exe = Join-Path $install 'dmpulse.exe'
 $archiveRootPath = [IO.Path]::GetFullPath($ArchiveRoot)
 $approvedRoot = 'D:\dm-hub\temp\smooth'
 if ($archiveRootPath -ine $approvedRoot -and !$archiveRootPath.StartsWith($approvedRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -42,7 +42,7 @@ $existingDirectories = @($install,$prefs | Where-Object { Test-Path -LiteralPath
 $needed = (@($existingDirectories | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Force -ErrorAction Stop }) | Measure-Object Length -Sum).Sum
 if ((Get-PSDrive D).Free -lt (20GB + $needed)) { throw 'Recovery would violate the free-space reserve on D:.' }
 $session = (Get-Process -Id $PID).SessionId
-$apps = @(Get-Process smooth -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe })
+$apps = @(Get-Process dmpulse -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe })
 if (@($apps | Where-Object SessionId -NE $session).Count) { throw 'Another session uses this program.' }
 $archive = Join-Path $archiveRootPath ('uninstall-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 if (Test-Path -LiteralPath $archive) { throw 'Recovery destination already exists.' }
@@ -51,7 +51,7 @@ $journal = Join-Path $archive 'journal.jsonl'
 $operations = @(
     [pscustomobject]@{ Source=$install; Destination=(Join-Path $archive 'Program'); State='Pending' },
     [pscustomobject]@{ Source=$prefs; Destination=(Join-Path $archive 'Preferences'); State='Pending' },
-    [pscustomobject]@{ Source=$shortcut; Destination=(Join-Path $archive 'Smooth DM.lnk'); State='Pending' }
+    [pscustomobject]@{ Source=$shortcut; Destination=(Join-Path $archive 'DM Pulse.lnk'); State='Pending' }
 )
 try {
     if ($apps.Count) {
@@ -65,7 +65,7 @@ try {
         finally { [Environment]::SetEnvironmentVariable('SMOOTH_HOME',$beforeHome,'Process') }
         $deadline = (Get-Date).AddSeconds(10)
         do {
-            $left = @(Get-Process smooth -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe })
+            $left = @(Get-Process dmpulse -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe })
             if (!$left.Count) { break }
             Start-Sleep -Milliseconds 150
         } while ((Get-Date) -lt $deadline)

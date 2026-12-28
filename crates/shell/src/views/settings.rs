@@ -238,6 +238,7 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Bar => {
+            shape(l);
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -487,6 +488,99 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
     }
+}
+
+fn shape_error(field: Field) -> &'static str {
+    match field {
+        Field::BarRadius => tr("Radius must be a whole number from 0 to 24. Previous value kept."),
+        Field::BarWidth => tr("Width must be 0 (Auto) or a whole number from 320 to 4096. Previous value kept."),
+        _ => "",
+    }
+}
+
+/// The controls preview the resting islands here because Settings itself expands the pill.
+fn shape(l: &mut List) {
+    let st = l.ui.st;
+    let bar = &st.cfg.bar;
+    l.section(tr("Shape and size"));
+    let frame = l.a.cut_top(104.0).inset(0.0, 3.0);
+    if !l.dry {
+        let c = l.ui.c;
+        l.ui.p.fill(frame, ROW_RADIUS, c.card);
+        let mut content = frame.inset(ROW_PAD, 9.0);
+        let mut head = content.cut_top(20.0);
+        let mut ctx = l.ui.ctx;
+        let effective = crate::layout::resting_width(st, l.ui.p.shared(), ctx);
+        let mut islands = crate::layout::islands(st, l.ui.p.shared(), &mut ctx, None);
+        // In Auto mode Show desktop may live at the monitor corner, outside the central row.
+        // Preview the same central span that resting_width reports, without stretching it to
+        // include the empty desktop between that row and the detached corner button.
+        let detached = bar.width <= 0.0
+            && islands.last().is_some_and(|(i, _)| *i == Island::ShowDesktop)
+            && islands.iter().rev().nth(1).is_some_and(|(_, r)| islands.last().unwrap().1.x > r.right() + crate::layout::GAP + 1.0);
+        if detached {
+            islands.pop();
+        }
+        let left = islands.iter().map(|(_, r)| r.x).fold(f32::INFINITY, f32::min);
+        let right = islands.iter().map(|(_, r)| r.right()).fold(f32::NEG_INFINITY, f32::max);
+        let top = islands.iter().map(|(_, r)| r.y).fold(f32::INFINITY, f32::min);
+        let bottom = islands.iter().map(|(_, r)| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
+        let width = (right - left).max(1.0);
+        let height = (bottom - top).max(1.0);
+        l.ui.right(&format!("{}: {effective:.0} px", tr("Effective width")), head.cut_right(220.0), 12.0, 600, c.dim);
+        l.ui.text(tr("Preview"), head, 12.5, 600, c.text);
+        let scale = (content.w / width).min(content.h / height).min(0.75);
+        let x = content.cx() - width * scale / 2.0;
+        let y = content.cy() - height * scale / 2.0;
+        for (island, r) in islands {
+            let mini = rect(x + (r.x - left) * scale, y + (r.y - top) * scale, r.w * scale, r.h * scale);
+            let accent = island == Island::Pill;
+            l.ui.p.fill(mini, bar.radius_for(r.w, r.h) * scale, if accent { c.accent.alpha(0.22) } else { c.raised });
+            if mini.w >= 18.0 && mini.h >= 13.0 {
+                let glyph = match island {
+                    Island::Cpu => g::CPU,
+                    Island::Memory => g::MEMORY,
+                    Island::Status => g::CLOCK,
+                    Island::Pill => g::HOME,
+                    Island::Apps => g::APPS,
+                    _ => g::PLACE,
+                };
+                l.ui.p.icon(glyph, mini, (14.0 * scale).clamp(8.0, 13.0), if accent { c.accent } else { c.dim });
+            }
+        }
+    }
+    l.note(tr("Drag or enter whole logical pixels. Enter or leaving the field applies the number."));
+    for (field, title, placeholder, value, min, max, slider) in [
+        (Field::BarRadius, tr("Corner radius"), tr("Radius in pixels"), bar.corner_radius, Bar::CORNER_RADIUS_MIN, Bar::CORNER_RADIUS_MAX, Slide::BarRadius),
+        (Field::BarWidth, tr("Bar width"), tr("Width in pixels; zero means Auto"), bar.width, Bar::WIDTH_MIN, Bar::WIDTH_MAX, Slide::BarWidth),
+    ] {
+        if let Some(q) = l.row(title, if field == Field::BarWidth { tr("Zero means Auto") } else { "" }, 300.0) {
+            let mut controls = rect(q.right() - 296.0, q.cy() - 17.0, 296.0, 34.0);
+            let number = controls.cut_right(82.0);
+            controls.cut_right(12.0);
+            l.ui.slider(controls.inset(0.0, 3.0), ((value - min) / (max - min)).clamp(0.0, 1.0), None, title, slider);
+            l.ui.field(number, field, placeholder, None, 13.0);
+            if let Some(spot) = l.ui.out.spots.last_mut() {
+                spot.detail = if st.bar_error == Some(field) { format!("{title}. {}", shape_error(field)) } else { title.into() };
+            }
+        }
+    }
+    if let Some(q) = l.row("", "", 0.0) {
+        let reset = tr("Reset shape");
+        let auto = tr("Auto width");
+        let reset_width = l.ui.p.measure(reset, 12.5, 600) + 28.0;
+        let auto_width = l.ui.p.measure(auto, 12.5, 600) + 28.0;
+        let mut controls = q;
+        l.ui.button(controls.cut_left(auto_width).center(auto_width, 32.0), None, auto, if bar.width == 0.0 { Kind::Primary } else { Kind::Normal }, Act::BarWidthAuto).role =
+            Role::Radio(bar.width == 0.0);
+        controls.cut_left(10.0);
+        l.ui.button(controls.cut_left(reset_width).center(reset_width, 32.0), None, reset, Kind::Normal, Act::ResetBarShape);
+    }
+    if let Some(field) = st.bar_error {
+        l.note(shape_error(field));
+    }
+    l.note(tr("Width is fitted to the screen when necessary."));
+    l.note(tr("The effective width also keeps the required islands usable."));
 }
 
 /// Limits from anywhere, in the format of `usage::own`.

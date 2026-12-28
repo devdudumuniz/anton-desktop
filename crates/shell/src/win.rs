@@ -438,7 +438,7 @@ pub fn dashboard(h: isize, on: bool) {
             SetWindowLongPtrW(h, GWL_EXSTYLE, desired as isize);
             let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
-        let _ = SetWindowTextW(h, if on { w!("Smooth DM — Painel local") } else { w!("Smooth") });
+        let _ = SetWindowTextW(h, if on { w!("DM Pulse — Painel local") } else { w!("DM Pulse") });
     }
 }
 pub fn held(k: VIRTUAL_KEY) -> bool {

@@ -1797,6 +1797,7 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                self.sync_bar_fields();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = self.st.cfg.ai.claude && crate::install::claude_ready();
             }
@@ -2164,6 +2165,20 @@ impl App {
 
     // Settings and files.
 
+    /// Refresh editor values after sliders, Auto and reset, without replacing text being edited.
+    pub fn sync_bar_fields(&mut self) {
+        for (field, value) in [(Field::BarRadius, self.st.cfg.bar.corner_radius), (Field::BarWidth, self.st.cfg.bar.width)] {
+            if self.st.field == Some(field) {
+                continue;
+            }
+            let text = format!("{value:.0}");
+            if self.st.draft(field) != text {
+                self.st.drafts.insert(field, TextBox::new(&text));
+                self.dirty |= topic::EDIT;
+            }
+        }
+    }
+
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
@@ -2172,6 +2187,10 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        if was.bar.corner_radius != now.bar.corner_radius || was.bar.width != now.bar.width {
+            self.st.bar_error = None;
+            self.sync_bar_fields();
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
@@ -2257,7 +2276,12 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.icons != now.bar.icons
+            || was.bar.magnify != now.bar.magnify
+            || was.bar.icon_size != now.bar.icon_size
+            || was.bar.corner_radius != now.bar.corner_radius
+            || was.bar.width != now.bar.width
+        {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;

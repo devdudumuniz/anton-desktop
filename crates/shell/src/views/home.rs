@@ -1,5 +1,5 @@
 //! The pill's main panel, including real system resources and explicitly published work.
-use super::bar::{greeting, load_color, music_color, percent, utc};
+use super::bar::{load_color, music_color, percent, utc};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
@@ -74,7 +74,7 @@ pub fn draw(ui: &mut Ui) {
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
-    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Edit bar"), Act::Open(What::Settings(Page::Bar)));
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
@@ -86,7 +86,7 @@ pub fn draw(ui: &mut Ui) {
     let w = ui.p.measure(&time, 30.0, 600) + 6.0;
     ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
     head.cut_right(10.0);
-    ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
+    ui.text(smooth_core::APP, rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.resources && a.h >= RESOURCES {

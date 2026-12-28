@@ -197,6 +197,10 @@ pub struct Bar {
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
+    /// Radius of the resting islands, limited by their actual dimensions.
+    pub corner_radius: f32,
+    /// Total width of the resting row in interface pixels; zero follows its content.
+    pub width: f32,
     pub magnify: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
@@ -227,6 +231,44 @@ impl Bar {
 impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const CORNER_RADIUS_MIN: f32 = 0.0;
+    pub const CORNER_RADIUS_MAX: f32 = 24.0;
+    pub const WIDTH_MIN: f32 = 320.0;
+    pub const WIDTH_MAX: f32 = 4096.0;
+
+    /// Numeric editing accepts whole interface pixels, never silently clamps a typo.
+    pub fn parse_corner_radius(text: &str) -> Option<f32> {
+        Self::parse_pixels(text).filter(|v| (Self::CORNER_RADIUS_MIN..=Self::CORNER_RADIUS_MAX).contains(v))
+    }
+    /// Zero selects automatic width. Nonzero values are an explicit width request.
+    pub fn parse_width(text: &str) -> Option<f32> {
+        Self::parse_pixels(text).filter(|v| *v == 0.0 || (Self::WIDTH_MIN..=Self::WIDTH_MAX).contains(v))
+    }
+    fn parse_pixels(text: &str) -> Option<f32> {
+        let text = text.trim();
+        if text.is_empty() || text.len() > 8 || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<u32>().ok().map(|v| v as f32)
+    }
+    pub fn reset_shape(&mut self) {
+        self.corner_radius = Self::CORNER_RADIUS_MAX;
+        self.width = 0.0;
+    }
+    /// Shared by glass, mouse regions and the inline preview.
+    pub fn radius_for(&self, width: f32, height: f32) -> f32 {
+        let finite = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let radius = if self.corner_radius.is_finite() { self.corner_radius.clamp(Self::CORNER_RADIUS_MIN, Self::CORNER_RADIUS_MAX) } else { Self::CORNER_RADIUS_MAX };
+        radius.min(finite(width) / 2.0).min(finite(height) / 2.0)
+    }
+    /// Screen bounds are separate from the preference, so changing monitor keeps the request.
+    pub fn manual_width(&self, available: f32) -> Option<f32> {
+        if !self.width.is_finite() || self.width <= 0.0 {
+            return None;
+        }
+        let available = if available.is_finite() { available.max(0.0) } else { 0.0 };
+        Some(self.width.clamp(Self::WIDTH_MIN, Self::WIDTH_MAX).min(available))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -354,6 +396,8 @@ impl Default for Bar {
             hide: Hide::Never,
             reserve_space: false,
             icon_size: 24.0,
+            corner_radius: Self::CORNER_RADIUS_MAX,
+            width: 0.0,
             magnify: true,
             middle_click_closes: false,
             labels: true,
@@ -468,6 +512,8 @@ impl Config {
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 24.0 };
+        self.bar.corner_radius = if self.bar.corner_radius.is_finite() { self.bar.corner_radius.clamp(Bar::CORNER_RADIUS_MIN, Bar::CORNER_RADIUS_MAX).round() } else { Bar::CORNER_RADIUS_MAX };
+        self.bar.width = if !self.bar.width.is_finite() || self.bar.width <= 0.0 { 0.0 } else { self.bar.width.clamp(Bar::WIDTH_MIN, Bar::WIDTH_MAX).round() };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -517,6 +563,55 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         let c = Config::parse("[ai]\nsources = [\"my-own-limits.json\"]\n");
         assert!(c.ai.enabled());
+    }
+
+    #[test]
+    fn bar_shape_defaults_and_numeric_edits_are_unambiguous() {
+        let c = Config::parse("[bar]\nicon_size = 20\n");
+        assert_eq!((c.bar.width, c.bar.corner_radius), (0.0, 24.0));
+        for (text, expected) in
+            [("0", Some(0.0)), (" 320 ", Some(320.0)), ("4096", Some(4096.0)), ("319", None), ("4097", None), ("-1", None), ("NaN", None), ("320.5", None), ("", None), ("３２０", None)]
+        {
+            assert_eq!(Bar::parse_width(text), expected, "{text}");
+        }
+        for (text, expected) in [("0", Some(0.0)), ("12", Some(12.0)), ("24", Some(24.0)), ("25", None), ("-1", None), ("12.5", None)] {
+            assert_eq!(Bar::parse_corner_radius(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn bar_shape_repairs_invalid_config_and_round_trips_without_touching_other_options() {
+        let c = Config::parse("[bar]\nwidth = 800.4\ncorner_radius = 12.8\npins = [\"my-app\"]\nall_screens = false\n");
+        assert_eq!((c.bar.width, c.bar.corner_radius), (800.0, 13.0));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        let mut reset = c.clone();
+        reset.bar.reset_shape();
+        let mut expected = c.clone();
+        expected.bar.width = 0.0;
+        expected.bar.corner_radius = 24.0;
+        assert_eq!(reset, expected, "pins, order and other options survive a shape reset");
+        for (width, radius, repaired) in [(f32::NAN, f32::INFINITY, (0.0, 24.0)), (-10.0, -1.0, (0.0, 0.0)), (10.0, 99.0, (320.0, 24.0)), (9000.0, 10.0, (4096.0, 10.0))] {
+            let mut c = c.clone();
+            c.bar.width = width;
+            c.bar.corner_radius = radius;
+            c.repair();
+            assert_eq!((c.bar.width, c.bar.corner_radius), repaired);
+        }
+    }
+
+    #[test]
+    fn bar_radius_and_width_fit_the_available_geometry() {
+        let mut bar = Bar::default();
+        for (w, h, expected) in [(100.0, 40.0, 20.0), (100.0, 46.0, 23.0), (10.0, 46.0, 5.0), (100.0, 0.0, 0.0)] {
+            assert_eq!(bar.radius_for(w, h), expected);
+        }
+        bar.corner_radius = 0.0;
+        assert_eq!(bar.radius_for(100.0, 46.0), 0.0);
+        assert_eq!(bar.manual_width(1920.0), None);
+        bar.width = 900.0;
+        assert_eq!(bar.manual_width(1920.0), Some(900.0));
+        assert_eq!(bar.manual_width(640.0), Some(640.0));
+        assert_eq!(bar.manual_width(f32::NAN), Some(0.0));
     }
 
     #[test]

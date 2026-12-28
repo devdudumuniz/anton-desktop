@@ -1,4 +1,4 @@
-# Smooth DM
+# DM Pulse
 
 This is a fork of fursonek/smooth. Preserve upstream authorship and the GPL-3.0-only license; the motion/shapes/compose crates retain their own licenses.
 

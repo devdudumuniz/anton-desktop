@@ -4,7 +4,7 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Edge, Island};
-use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
+use smooth_core::layout::{fit_apps, fixed_items, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
 
@@ -23,10 +23,19 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
+    let available = (ctx.w - MARGIN * 2.0).max(0.0);
+    let manual = st.cfg.bar.manual_width(available);
+    let essential_apps = 10.0 + bar::SLOT * if n == 0 { 1.0 } else { 2.0 };
+    let mandatory: Vec<_> = items.iter().filter(|i| i.kind.fixed()).collect();
+    let minimum = mandatory.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w).sum::<f32>() + essential_apps + GAP * mandatory.len().saturating_sub(1) as f32;
+    // A requested width may grow to the minimum needed for Start, overflow and the mandatory
+    // islands. If the screen itself is smaller, fixed_items compresses their text before Apps.
+    let budget = manual.map_or(available, |w| w.max(minimum).min(available));
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
+        let (pad, room) = (10.0 + bar::SLOT, budget - others);
+        let least = if manual.is_some() { essential_apps } else { pad };
+        ctx.apps = fit_apps(n, bar::SLOT, pad, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
@@ -38,8 +47,11 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
+    if manual.is_some() {
+        items = fixed_items(&items, Island::Apps, budget, essential_apps, GAP);
+    }
     // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
-    let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
+    let corner = if manual.is_none() { items.pop_if(|i| i.kind == Island::ShowDesktop) } else { None }.map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
     let mut placed = row(&items, ctx.w, GAP);
     let corner = corner.filter(|c| {
         let room = placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x);
@@ -74,6 +86,21 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
     placed.into_iter().map(place).collect()
+}
+
+/// The actual resting span, useful beside an explicit request in the shape editor.
+pub fn resting_width(st: &State, sh: &Shared, mut ctx: Ctx) -> f32 {
+    let row = islands(st, sh, &mut ctx, None);
+    let detached =
+        st.cfg.bar.width <= 0.0 && row.last().is_some_and(|(i, _)| *i == Island::ShowDesktop) && row.iter().rev().nth(1).is_some_and(|(_, r)| row.last().unwrap().1.x > r.right() + GAP + 1.0);
+    let mut shown = row.iter().filter(|(i, _)| !detached || *i != Island::ShowDesktop);
+    let Some((_, first)) = shown.next() else { return 0.0 };
+    let (mut left, mut right) = (first.x, first.right());
+    for (_, r) in shown {
+        left = left.min(r.x);
+        right = right.max(r.right());
+    }
+    (right - left).max(0.0)
 }
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
@@ -237,6 +264,50 @@ mod tests {
             }
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             assert!(first.x >= MARGIN && (first.x - (w - last.right())).abs() <= 1.0, "{first:?} {last:?} on {w}");
+        }
+    }
+    #[test]
+    fn manual_width_is_the_complete_centred_row_and_reset_restores_auto() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::ShowDesktop];
+        let auto = islands(&st, &sh, &mut ctx, None);
+        st.cfg.bar.width = 1200.0;
+        let row = islands(&st, &sh, &mut ctx, None);
+        let (first, last) = (row.first().unwrap().1, row.last().unwrap().1);
+        assert!((last.right() - first.x - 1200.0).abs() < 0.01);
+        assert!((first.x - (ctx.w - last.right())).abs() <= 1.0);
+        let previous = row[row.len() - 2].1;
+        assert_eq!(row.last().unwrap().0, Island::ShowDesktop);
+        assert!((previous.right() + GAP - last.x).abs() < 0.01, "the desktop button is inside the manual span");
+        assert!((resting_width(&st, &sh, ctx) - 1200.0).abs() < 0.01);
+        st.cfg.bar.reset_shape();
+        assert_eq!(islands(&st, &sh, &mut ctx, None), auto);
+    }
+    #[test]
+    fn narrow_manual_rows_keep_start_and_overflow_inside_the_monitor() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.tasks = (0..30).map(|i| smooth_core::tasks::Task { id: format!("task-{i}"), windows: vec![], pinned: true }).collect();
+        st.cfg.bar.order = Island::ALL.to_vec();
+        for screen in [320.0, 540.0, 800.0, 1366.0, 1920.0] {
+            ctx.w = screen;
+            for requested in [320.0, 640.0, 1200.0, 4096.0] {
+                st.cfg.bar.width = requested;
+                let row = islands(&st, &sh, &mut ctx, None);
+                let apps = row.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+                let content = 10.0 + bar::SLOT * (1 + ctx.apps + usize::from(ctx.apps < st.tasks.len())) as f32;
+                assert!(apps.w + 0.01 >= content, "{requested} on {screen}: {apps:?} vs {content}");
+                if requested == 320.0 {
+                    assert!(ctx.apps < st.tasks.len(), "a narrow row keeps an overflow button");
+                }
+                for (i, r) in &row {
+                    assert!(r.x >= MARGIN - 1.0 && r.right() <= screen - MARGIN + 1.0, "{i:?} {r:?} on {screen}");
+                }
+                let actual = resting_width(&st, &sh, ctx);
+                assert!(actual + 1.0 >= requested.min(screen - 2.0 * MARGIN));
+                assert!(actual <= screen - 2.0 * MARGIN + 1.0);
+            }
         }
     }
     #[test]

@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][ValidateLength(1,80)][string]$Agent,
     [Parameter(Mandatory)][ValidateLength(1,160)][string]$Task,
     [ValidateSet('running','waiting','completed','failed')][string]$State = 'running',
-    [string]$DataDirectory = (Join-Path $env:LOCALAPPDATA 'SmoothDM')
+    [string]$DataDirectory = (Join-Path $env:LOCALAPPDATA 'DMPulse')
 )
 
 # Publish only metadata supplied by the caller. No process, account or chat discovery.
@@ -19,7 +19,7 @@ if ((Test-Path -LiteralPath $directory) -and ((Get-Item -LiteralPath $directory 
     throw 'The data directory must not be a reparse point.'
 }
 $path = Join-Path $directory 'activity.json'
-$mutex = [Threading.Mutex]::new($false, 'Local\SmoothDM.ActivityPublisher.v1')
+$mutex = [Threading.Mutex]::new($false, 'Local\DMPulse.ActivityPublisher.v1')
 $owned = $false
 $temporary = $null
 try {

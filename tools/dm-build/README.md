@@ -1,8 +1,10 @@
-# Build no ANTON-254
+# Build do DM Pulse no ANTON-254
 
 Nenhuma toolchain é instalada ou executada no host Windows. O executável é gerado
 em Linux/MinGW dentro do Docker Desktop Hyper-V, usando o target Rust
 `x86_64-pc-windows-gnu`. O Windows serve para o teste visual do `.exe` gerado.
+O pacote interno permanece `smooth-shell`; o binário desta personalização é
+`dmpulse.exe`. A estrutura e a autoria de Smooth são preservadas no fork.
 
 ## Preparar a imagem
 
@@ -35,12 +37,23 @@ O cache Cargo copiado da imagem e o target ficam em
 único dentro do contêiner. O script exige 22 GiB livres antes do build para
 preservar a reserva de 20 GiB após a operação.
 
+O wrapper mantém os originais em `D:\dm-hub\temp\smooth\job-*`. O script copia
+os logs e recibos para uma subpasta única da tarefa em
+`D:\dm-hub\temp\smooth\editor-20261228`, mantendo ambos até validação do titular.
+É possível escolher outra subpasta do mesmo projeto por `-EvidenceRoot`.
+
 `build.sh` executa os testes de `smooth-core`, `smooth-motion` e `smooth-shapes`
 em Linux, gera o release Windows com as dependências bloqueadas e offline,
 confirma que há um PE não vazio com manifesto `asInvoker` e `uiAccess=false`,
-e grava o dump PE, hashes de entradas, versões das ferramentas e SHA-256 do
-executável em `artifacts` do job. Os testes de plataforma/GUI Windows não são
+e grava `dmpulse.exe`, `dmpulse-pe.txt`, hashes de entradas e ferramentas,
+versões das ferramentas e SHA-256 em `artifacts` do job. Os testes de plataforma/GUI Windows não são
 executáveis em Linux e permanecem parte da homologação visual no host.
+
+Também compila o harness de testes do shell com `cargo test --release --no-run
+--target x86_64-pc-windows-gnu -p smooth-shell`. Esse passo verifica tipos e link
+do código de teste Windows, **sem executar os testes**. A distinção fica em
+`windows-tests-build.json` e `windows-tests-compile.log`; compilar o harness não
+substitui rodar esses testes num ambiente Windows adequado.
 
 Sucesso de Cargo não basta: confirme `ExitCode=0`, `Capture=true`, `Verified=true`,
 ID completo e finalização no recibo do wrapper. Preserve os artefatos e caches;

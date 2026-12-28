@@ -1,6 +1,8 @@
-# Seu painel no Smooth DM
+# Seu painel no DM Pulse
 
-Este fork começa com CPU, RAM e atividade de agentes/tarefas. A barra e os recursos do Smooth continuam disponíveis nas configurações. O painel inicial abre diretamente com `smooth.exe --home`, em modo de teste: preserva a barra e os atalhos nativos do Windows.
+Este fork começa com CPU, RAM e atividade de agentes/tarefas. A barra e os recursos do Smooth continuam disponíveis nas configurações. O painel inicial abre diretamente com `dmpulse.exe`, ou `dmpulse.exe --home`, em modo de teste: preserva a barra e os atalhos nativos do Windows. A engrenagem abre o [editor da barra](BAR-EDITOR.md).
+
+Para uma cópia portátil, crie o arquivo vazio `dmpulse.portable` junto ao executável. Preferências e atividade então ficam na subpasta `data` desse diretório. `SMOOTH_HOME`, se definido, continua tendo prioridade. Sem marcador ou override, a pasta é `%LOCALAPPDATA%\DMPulse`.
 
 ## O que os cards mostram
 
@@ -24,7 +26,7 @@ O script PowerShell é uma ferramenta administrativa de publicação, sem servi�
 
 Esses comandos são exemplos de uso; não são fontes de dados fictícios do painel. Cada executor deve publicar somente o que ele realmente está fazendo. Repetir a publicação do mesmo ID atualiza sua presença. Publique a cada 30–60 segundos durante uma tarefa longa; após 120 segundos sem atualização daquele item, ele deixa de ser tratado como ativo. Na publicação seguinte, entradas concluídas ou vencidas liberam seus lugares no feed; ele não é um banco de histórico.
 
-O padrão é `%LOCALAPPDATA%\SmoothDM\activity.json`. Para uma execução portátil ou de QA, informe `-DataDirectory` com a mesma pasta configurada em `SMOOTH_HOME`. Mantenha os arquivos reais de atividade fora do Git. O script serializa escritores com mutex e troca o arquivo completo, evitando conteúdo parcialmente escrito.
+O padrão é `%LOCALAPPDATA%\DMPulse\activity.json`. Para uma execução portátil ou de QA, informe `-DataDirectory` com a pasta `data` junto ao executável com marcador, ou com a pasta configurada em `SMOOTH_HOME`. Mantenha os arquivos reais de atividade fora do Git. O script serializa escritores com mutex e troca o arquivo completo, evitando conteúdo parcialmente escrito.
 
 A integração automática de um cliente exige que esse cliente/executor envie esses eventos. O fork não promete descobrir os subagentes internos de qualquer aplicativo que não publique sua atividade.
 
@@ -66,6 +68,8 @@ Para começar, siga o card `resources()` (CPU/RAM) e o módulo `smooth_core::act
 
 ## Recuperação
 
-`--home` usa modo de teste e os padrões não substituem a barra nativa. Se você optar depois pelo modo de shell, preserve o guard de restauração do Smooth. `smooth.exe --restore` devolve a barra do Windows; `--quit` encerra a instância da mesma pasta de dados. Não remova as preferências antes de restaurar o sistema.
+`--home` usa modo de teste e os padrões não substituem a barra nativa. Se você optar depois pelo modo de shell, preserve o guard de restauração do Smooth. `dmpulse.exe --restore` devolve a barra do Windows; `--quit` encerra a instância da mesma pasta de dados. Não remova as preferências antes de restaurar o sistema.
+
+Para trocar entre modos, encerre a instância anterior com `--quit`. Reabrir com `--home` reutiliza uma instância já existente; não altera seu modo. Em uma execução portátil de teste, o programa e seus dados permanecem na pasta escolhida, sem instalação ou inicialização automática.
 
 Não use o atualizador upstream para substituir esta compilação personalizada. Ele vem desligado no perfil inicial. Licenças e avisos originais permanecem no repositório.

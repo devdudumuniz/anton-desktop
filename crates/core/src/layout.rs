@@ -15,6 +15,40 @@ pub struct Placed<K> {
     pub w: f32,
 }
 
+/// Visible width of the row, including only the gaps between islands.
+pub fn span<K>(items: &[Item<K>], gap: f32) -> f32 {
+    items.iter().map(|i| i.w).sum::<f32>() + gap * items.len().saturating_sub(1) as f32
+}
+
+/// Fill an explicit row width with one island. If a screen is smaller than the minimum content,
+/// compress the other islands first so the stretch island retains its essential controls.
+pub fn fixed_items<K: Copy + PartialEq>(items: &[Item<K>], stretch: K, target: f32, min_stretch: f32, gap: f32) -> Vec<Item<K>> {
+    let finite = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let target = finite(target);
+    if target == 0.0 {
+        return vec![];
+    }
+    let mut out: Vec<_> = items.iter().copied().filter(|i| i.w.is_finite() && i.w > 0.0).collect();
+    let Some(at) = out.iter().position(|i| i.kind == stretch) else { return out };
+    let gaps = finite(gap) * out.len().saturating_sub(1) as f32;
+    let least = finite(min_stretch).min(target);
+    let others = out.len().saturating_sub(1);
+    if target < least + gaps + others as f32 {
+        return vec![Item { kind: stretch, w: target }];
+    }
+    if span(&out, gap) > target {
+        let room = target - gaps - least;
+        let flexible = out.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, p)| (p.w - 1.0).max(0.0)).sum::<f32>();
+        let ratio = if flexible > 0.0 { ((room - others as f32) / flexible).clamp(0.0, 1.0) } else { 0.0 };
+        for (_, p) in out.iter_mut().enumerate().filter(|(i, _)| *i != at) {
+            p.w = 1.0 + (p.w - 1.0).max(0.0) * ratio;
+        }
+        out[at].w = least;
+    }
+    out[at].w += (target - span(&out, gap)).max(0.0);
+    out
+}
+
 /// A row of islands, centred as a whole.
 pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     let total = items.iter().map(|i| i.w + gap).sum::<f32>() - gap;
@@ -137,6 +171,38 @@ mod tests {
             assert!(even(&p) && p.len() == items.len(), "{p:?}");
             assert!((p[0].x - (1920.0 - last.x - last.w)).abs() <= 1.0, "{p:?}");
         }
+    }
+    #[test]
+    fn fixed_width_uses_the_requested_span_and_preserves_the_control_island() {
+        let items = [it('s', 160.0), it('p', 220.0), it('a', 94.0)];
+        for width in [160.0, 240.0, 320.0, 490.0, 900.0, 1920.0, 4096.0] {
+            let fit = fixed_items(&items, 'a', width, 94.0, 8.0);
+            assert!((span(&fit, 8.0) - width).abs() < 0.001, "{fit:?} at {width}");
+            let apps = fit.iter().find(|i| i.kind == 'a').unwrap();
+            assert!(apps.w >= 94.0, "Start and overflow keep their two slots");
+            let placed = row(&fit, width + 16.0, 8.0);
+            assert!((placed[0].x - 8.0).abs() <= 1.0);
+            assert!((placed.last().unwrap().x + placed.last().unwrap().w - width - 8.0).abs() <= 1.0);
+        }
+        let wide = fixed_items(&items, 'a', 900.0, 94.0, 8.0);
+        assert_eq!((wide[0].w, wide[1].w), (160.0, 220.0));
+    }
+    #[test]
+    fn fixed_width_never_spills_after_dpi_conversion_or_small_screen_fallback() {
+        let items = [it('s', 240.0), it('p', 310.0), it('a', 220.0)];
+        for physical in [320.0_f32, 640.0, 1280.0, 1920.0, 3840.0, 7680.0] {
+            for dpi in [1.0, 1.25, 1.5, 2.0, 3.0] {
+                let screen = physical / dpi;
+                let target = (screen - 16.0).max(1.0_f32);
+                let fit = fixed_items(&items, 'a', target, 94.0, 8.0);
+                let placed = row(&fit, screen, 8.0);
+                let right = placed.last().unwrap().x + placed.last().unwrap().w;
+                assert!(placed[0].x >= 0.0 && right <= screen + 0.01, "{placed:?} on {physical}/{dpi}");
+            }
+        }
+        assert!(fixed_items(&items, 'a', f32::NAN, 94.0, 8.0).is_empty());
+        assert!(fixed_items(&items, 'a', 0.0, 94.0, 8.0).is_empty());
+        assert_eq!(fixed_items(&items, 'a', 40.0, 94.0, 8.0), [it('a', 40.0)]);
     }
     #[test]
     fn neighbours_step_back_from_the_one_that_grows() {

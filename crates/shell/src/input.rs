@@ -364,6 +364,11 @@ impl App {
             return;
         };
         let place = place.unwrap();
+        // Leaving an exact-value field commits it before another control takes over. This also
+        // prevents an old focused draft from overwriting a freshly dragged slider on the next blur.
+        if matches!(self.st.field, Some(Field::BarRadius | Field::BarWidth)) && !matches!(&spot.act, Act::Field(f) if self.st.field == Some(*f)) {
+            self.set_field(None);
+        }
         // A tray right-click hands focus over on release, after the click is confirmed.
         if button != Button::Right || !matches!(spot.alt, Act::TrayMenu(_)) {
             self.resume_tray_input(h);
@@ -551,6 +556,20 @@ impl App {
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::BarRadius => {
+                self.set_field(None);
+                self.st.bar_error = None;
+                self.set(|c| c.bar.corner_radius = (Bar::CORNER_RADIUS_MIN + (Bar::CORNER_RADIUS_MAX - Bar::CORNER_RADIUS_MIN) * v).round());
+                self.sync_bar_fields();
+                self.dirty |= topic::VIEW;
+            }
+            Slide::BarWidth => {
+                self.set_field(None);
+                self.st.bar_error = None;
+                self.set(|c| c.bar.width = (Bar::WIDTH_MIN + (Bar::WIDTH_MAX - Bar::WIDTH_MIN) * v).round());
+                self.sync_bar_fields();
+                self.dirty |= topic::VIEW;
+            }
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -675,6 +694,7 @@ impl App {
         if let Some(f) = f {
             self.st.drafts.entry(f).or_default();
         }
+        self.sync_bar_fields();
         self.dirty |= topic::EDIT;
     }
     fn place_caret(&mut self, n: usize, slot: Slot, f: Field, x: f32, select: bool) {
@@ -779,6 +799,11 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::BarRadius | Field::BarWidth => {
+                if self.st.bar_error.take().is_some() {
+                    self.dirty |= topic::VIEW;
+                }
+            }
             _ => {}
         }
     }

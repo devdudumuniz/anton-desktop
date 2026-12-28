@@ -27,10 +27,11 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
-const HELP: &str = "smooth [option]
-  (nothing)     start, or open the settings of the running copy
+const HELP: &str = "dmpulse [option]
+  (nothing)     open the local dashboard without taking over the Windows taskbar
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --home        open the local CPU, memory and activity dashboard in trial mode
+  --shell       start with the configured taskbar and shortcut preferences
   --quit        end the running copy
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
@@ -57,8 +58,9 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
-        "" | "--try" => run(first == "--try", false),
-        "--home" => run(true, true),
+        "" | "--home" => run(true, true),
+        "--try" => run(true, false),
+        "--shell" => run(false, false),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");

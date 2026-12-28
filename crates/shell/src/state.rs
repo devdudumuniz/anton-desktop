@@ -113,6 +113,9 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    /// Exact logical-pixel values for the bar editor.
+    BarRadius,
+    BarWidth,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -126,6 +129,8 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    BarRadius,
+    BarWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +229,8 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    BarWidthAuto,
+    ResetBarShape,
     Autostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
@@ -422,6 +429,8 @@ pub struct State {
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    /// Invalid shape input leaves the previous setting intact and explains the accepted range.
+    pub bar_error: Option<Field>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -506,6 +515,7 @@ impl State {
             month: false,
             drafts: Default::default(),
             field: None,
+            bar_error: None,
             results: vec![],
             clips: vec![],
             sort: Sort::All,
