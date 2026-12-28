@@ -37,6 +37,7 @@ pub enum Msg {
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     /// Activity explicitly published to our own data folder, never discovered in other apps.
     Activity(smooth_core::activity::Feed),
+    SessionCatalog(smooth_core::sessions::Catalog),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -431,6 +432,23 @@ pub fn activity(link: &Link) {
         })()
         .unwrap_or_else(|_| Feed::unavailable());
         link.send(Msg::Activity(feed));
+    });
+}
+
+/// Opt-in metadata only; one bounded scan at a time, away from the drawing thread.
+pub fn sessions(link: &Link) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, SeqCst) {
+        return;
+    }
+    let link = link.clone();
+    thread("local-sessions", move || {
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) { BUSY.store(false, SeqCst); }
+        }
+        let _done = Done;
+        link.send(Msg::SessionCatalog(os::sessions::read()));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

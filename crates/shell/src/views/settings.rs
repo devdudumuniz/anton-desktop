@@ -291,6 +291,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What the pill opens"));
             l.toggle(tr("CPU and memory"), tr("Local processor and memory readings"), cfg.home.resources, |c| c.home.resources ^= true);
             l.toggle(tr("Agent activity"), tr("Reads only the local activity.json feed"), cfg.home.activity, |c| c.home.activity ^= true);
+            l.toggle(tr("Local coding sessions"), tr("Codex, Claude and Antigravity metadata; no messages or accounts"), cfg.home.sessions, |c| c.home.sessions ^= true);
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);

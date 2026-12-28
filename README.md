@@ -8,7 +8,8 @@ Fork de [fursonek/smooth](https://github.com/fursonek/smooth), com painel local 
 - Blocos em repouso com 40 px de altura. Iniciar abre acima do dock; clique fora fecha o painel. Painéis flutuantes são o padrão.
 - O [perfil diário](docs/DESKTOP-STARTUP.md) inicia com `--desktop`, reaplicando a ocultação automática nativa. A ativação tem snapshot e rollback por usuário.
 - Perfil inicial em português, ícones 24 px. Integrações de contas, limites de IA, clipboard, notificações, tempo de uso e atualização automática desligadas.
-- A atividade vem exclusivamente de `activity.json`: nenhuma conversa ou credencial é lida. Sem uma publicação válida e recente, o painel informa isso. Não deduz trabalho pela existência de um processo.
+- O feed explícito continua em `activity.json`. A opção [Sessões locais de programação](docs/LOCAL-SESSIONS.md), desligada por padrão, acrescenta metadados de Codex, Claude Code e Antigravity; mensagens não são extraídas, retidas nem exibidas. Não deduz trabalho pela existência de um processo.
+- A proposta 0.6.4 está em revisão, sem build ou aceite Windows: a manutenção DEV suspendeu novas admissões Docker. O runtime homologado continua sendo 0.6.3.
 - [Como criar seus cards e publicar atividade](docs/DESKTOP-DM.md) · [Compilar em Docker](tools/dm-build/README.md).
 - [Validação do DM Pulse 0.6.3](docs/VALIDATION-0.6.3.md): build, Defender, Iniciar, ações do dock e rollback observados no Windows. As validações anteriores ficam como histórico.
 

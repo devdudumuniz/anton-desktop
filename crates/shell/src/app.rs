@@ -520,7 +520,7 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
-        if home && self.st.cfg.home.activity {
+        if home && (self.st.cfg.home.activity || self.st.cfg.home.sessions) {
             if !self.waiting(Tick::Activity) {
                 self.after(Tick::Activity, 2000);
             }
@@ -594,11 +594,12 @@ impl App {
                 let _ = self.to.stats.send(ask);
             }
             Tick::Activity => {
-                if self.st.cfg.home.activity && self.panel() == Some(&What::Home) {
-                    jobs::activity(&self.link);
+                if (self.st.cfg.home.activity || self.st.cfg.home.sessions) && self.panel() == Some(&What::Home) {
+                    if self.st.cfg.home.activity { jobs::activity(&self.link); }
+                    if self.st.cfg.home.sessions { jobs::sessions(&self.link); }
                     // A feed can expire without its file changing.
                     self.dirty |= topic::ACTIVITY;
-                    self.after(Tick::Activity, 2000);
+                    self.after(Tick::Activity, 5000);
                 }
             }
             Tick::Pill => {
@@ -1054,6 +1055,12 @@ impl App {
                 if st.cfg.home.activity {
                     st.activity = feed;
                     // Freshness changes with time even when the publication itself is unchanged.
+                    self.dirty |= topic::ACTIVITY;
+                }
+            }
+            Msg::SessionCatalog(catalog) => {
+                if st.cfg.home.sessions {
+                    st.agent_sessions = catalog;
                     self.dirty |= topic::ACTIVITY;
                 }
             }
@@ -1764,7 +1771,7 @@ impl App {
                 if self.st.cfg.home.resources {
                     self.later(Tick::Stats, 0);
                 }
-                if self.st.cfg.home.activity {
+                if self.st.cfg.home.activity || self.st.cfg.home.sessions {
                     self.later(Tick::Activity, 0);
                 }
             }
@@ -2239,6 +2246,13 @@ impl App {
         if !now.home.activity {
             self.st.activity = smooth_core::activity::Feed::default();
         } else if !was.home.activity && self.panel() == Some(&What::Home) {
+            self.later(Tick::Activity, 0);
+        }
+        if !now.home.sessions {
+            self.st.agent_sessions = Default::default();
+            self.st.activity_provider = None;
+            self.st.activity_page = 0;
+        } else if !was.home.sessions && self.panel() == Some(&What::Home) {
             self.later(Tick::Activity, 0);
         }
         if was.weather.town != now.weather.town {

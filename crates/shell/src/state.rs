@@ -198,6 +198,10 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    /// An allowlisted local coding session, resolved again when clicked.
+    OpenAgentSession(smooth_core::sessions::Provider, String),
+    ActivityPage(i32, usize),
+    ActivityProvider(Option<smooth_core::sessions::Provider>),
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -394,6 +398,9 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     /// Explicit local publications, independent from private chats, accounts and T3 records.
     pub activity: smooth_core::activity::Feed,
+    pub agent_sessions: smooth_core::sessions::Catalog,
+    pub activity_page: usize,
+    pub activity_provider: Option<smooth_core::sessions::Provider>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
@@ -486,6 +493,9 @@ impl State {
             stats: Default::default(),
             cpu: Default::default(),
             activity: Default::default(),
+            agent_sessions: Default::default(),
+            activity_page: 0,
+            activity_provider: None,
             traffic: Default::default(),
             top: vec![],
             notes: vec![],

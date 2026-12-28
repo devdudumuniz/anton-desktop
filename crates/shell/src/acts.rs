@@ -129,6 +129,31 @@ impl App {
                 self.close(false);
                 wins::activate(h);
             }
+            Act::OpenAgentSession(provider, id) => {
+                if !self.st.cfg.home.sessions { return; }
+                let session = self.st.agent_sessions.sessions.iter().find(|s| s.provider == provider && s.id == id).cloned();
+                if let Some(session) = session {
+                    self.close(false);
+                    if !smooth_platform::sessions::open(&session) {
+                        self.say(tr("Local coding sessions"), tr("Could not open the target; open the app manually"));
+                    } else if !session.exact_open {
+                        self.say(tr("App shown"), tr("Choose the session in the app; its direct link is unavailable"));
+                    }
+                }
+            }
+            Act::ActivityPage(delta, capacity) => {
+                let sessions = if self.st.cfg.home.sessions { self.st.agent_sessions.sessions.iter().filter(|s| self.st.activity_provider.is_none_or(|p| s.provider == p)).count() } else { 0 };
+                let published = if self.st.cfg.home.activity && self.st.activity_provider.is_none() { self.st.activity.visible(crate::views::bar::utc(&self.st)).len() } else { 0 };
+                let last = (sessions + published).saturating_sub(1) / capacity.max(1);
+                let page = self.st.activity_page.min(last);
+                self.st.activity_page = if delta < 0 { page.saturating_sub(1) } else { page.saturating_add(1).min(last) };
+                self.dirty |= topic::ACTIVITY;
+            }
+            Act::ActivityProvider(provider) => {
+                self.st.activity_provider = provider;
+                self.st.activity_page = 0;
+                self.dirty |= topic::ACTIVITY;
+            }
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
                 wins::close(h);

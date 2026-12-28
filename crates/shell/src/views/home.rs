@@ -13,7 +13,7 @@ const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
 const RESOURCES: f32 = 100.0;
-const ACTIVITY: f32 = 196.0;
+const ACTIVITY: f32 = 240.0;
 const ACTIVITY_ROW: f32 = 42.0;
 const ACTIVITY_ROWS: usize = 3;
 
@@ -49,7 +49,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.resources {
         y += RESOURCES + 10.0;
     }
-    if h.activity {
+    if h.activity || h.sessions {
         y += ACTIVITY + 10.0;
     }
     if h.media && st.track.is_some() {
@@ -93,7 +93,7 @@ pub fn draw(ui: &mut Ui) {
         resources(ui, a.cut_top(RESOURCES));
         a.cut_top(10.0);
     }
-    if h.activity && a.h >= 128.0 {
+    if (h.activity || h.sessions) && a.h >= (if h.sessions { 174.0 } else { 128.0 }) {
         let height = ACTIVITY.min(a.h);
         activity(ui, a.cut_top(height));
         a.cut_top(10.0);
@@ -195,14 +195,29 @@ fn resources(ui: &mut Ui, r: Rect) {
 fn activity(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let snapshot = st.activity.snapshot(utc(st));
+    let sessions: Vec<_> = st.agent_sessions.sessions.iter().filter(|s| st.activity_provider.is_none_or(|p| p == s.provider)).collect();
+    let session_count = if st.cfg.home.sessions { sessions.len() } else { 0 };
+    let published = if st.cfg.home.activity && st.activity_provider.is_none() { snapshot.activities.len() } else { 0 };
+    let total = session_count + published;
     ui.card(r);
     let mut a = r.inset(12.0, 12.0);
     let mut head = a.cut_top(26.0);
     ui.p.icon(g::CODE, head.cut_left(17.0), 14.0, c.dim);
     head.cut_left(7.0);
-    ui.right(&snapshot.activities.len().to_string(), head.cut_right(34.0), 12.0, 600, c.dim);
-    ui.text(tr("Activity"), head, 13.0, 600, c.text);
-    if snapshot.activities.is_empty() {
+    ui.right(&total.to_string(), head.cut_right(34.0), 12.0, 600, c.dim);
+    ui.text(if st.cfg.home.sessions { tr("Activity and sessions") } else { tr("Activity") }, head, 13.0, 600, c.text);
+    if st.cfg.home.sessions {
+        use smooth_core::sessions::Provider;
+        let choices = [(tr("All"), None), ("Codex", Some(Provider::Codex)), ("Claude", Some(Provider::Claude)), ("Antigravity", Some(Provider::Antigravity))];
+        let items: Vec<_> = choices.into_iter().map(|(name,p)| (name.to_owned(), st.activity_provider == p, Act::ActivityProvider(p))).collect();
+        ui.segments(a.cut_top(28.0), &items);
+        a.cut_top(6.0);
+    }
+    if total == 0 {
+        if st.cfg.home.sessions {
+            ui.empty(a, g::CODE, tr("No local sessions found"), tr("Metadata only; refreshes while this panel is open"));
+            return;
+        }
         let (title, hint) = match snapshot.freshness {
             Freshness::Unpublished => (tr("No activity published"), tr("Publish activity.json to show active tasks")),
             Freshness::Unavailable => (tr("Activity unavailable"), tr("Waiting for a valid local activity file")),
@@ -213,10 +228,37 @@ fn activity(ui: &mut Ui, r: Rect) {
         ui.empty(a, g::CODE, title, hint);
         return;
     }
-    let footer = a.cut_bottom(20.0);
-    let count = ((a.h / ACTIVITY_ROW).floor() as usize).min(ACTIVITY_ROWS).min(snapshot.activities.len());
-    for item in snapshot.activities.iter().take(count) {
+    let mut footer = a.cut_bottom(24.0);
+    let capacity = ((a.h / ACTIVITY_ROW).floor() as usize).clamp(1, ACTIVITY_ROWS);
+    let pages = total.div_ceil(capacity);
+    let page = st.activity_page.min(pages - 1);
+    let start = page * capacity;
+    for index in start..(start + capacity).min(total) {
         let row = a.cut_top(ACTIVITY_ROW);
+        if index < session_count {
+            let item = &sessions[index];
+            use smooth_core::sessions::Status;
+            let (label, ink) = match item.status {
+                Status::Working => (tr("Working"), c.good),
+                Status::Waiting => (tr("Waiting"), c.warn),
+                Status::Recent => (tr("Recent activity"), c.accent),
+                Status::Idle => (tr("Idle"), c.dim),
+                Status::Unknown => (tr("Unconfirmed"), c.faint),
+            };
+            let badge_w = (ui.p.measure(label, 10.0, 600) + 12.0).min(row.w * 0.42);
+            let badge = rect(row.right() - badge_w, row.y + 1.0, badge_w, 19.0);
+            ui.p.fill(badge, 7.0, ink.alpha(0.13));
+            ui.center(label, badge, 10.0, 600, ink);
+            let name = format!("{} · {}", item.provider.name(), item.id.get(..8).unwrap_or(&item.id));
+            ui.text(&name, rect(row.x, row.y, (row.w - badge_w - 6.0).max(0.0), 20.0), 12.0, 600, c.text);
+            let target = if item.exact_open { tr("Open session") } else { tr("Show app") };
+            let title = if item.title.is_empty() { &item.project } else { &item.title };
+            ui.text(&format!("{target}: {title}"), rect(row.x, row.y + 20.0, row.w, 18.0), 11.0, 400, c.dim);
+            let hit = ui.spot(row, &format!("{target} · {} · {title}", item.provider.name()), 7.0, Act::OpenAgentSession(item.provider, item.id.clone()));
+            hit.detail = if item.exact_open { item.project.clone() } else { tr("This app does not expose a verified existing-session link").to_owned() };
+            continue;
+        }
+        let item = snapshot.activities[index - session_count];
         let waiting = item.state == ActivityPhase::Waiting;
         let state = if waiting { tr("Waiting") } else { tr("Running") };
         let ink = if waiting { c.warn } else { c.good };
@@ -227,9 +269,13 @@ fn activity(ui: &mut Ui, r: Rect) {
         ui.text(&item.agent, rect(row.x, row.y, (row.w - badge_w - 10.0).max(0.0), 20.0), 12.5, 600, c.text);
         ui.text(&item.task, rect(row.x, row.y + 20.0, row.w, 18.0), 11.5, 400, c.dim);
     }
-    let hidden = snapshot.activities.len() - count;
-    if hidden > 0 {
-        ui.text(&format!("+{hidden} {}", tr("more active tasks")), footer, 10.5, 400, c.dim);
+    if pages > 1 {
+        ui.icon_button(footer.cut_right(26.0), g::RIGHT, tr("Next page"), Act::ActivityPage(1, capacity));
+        ui.icon_button(footer.cut_right(26.0), g::LEFT, tr("Previous page"), Act::ActivityPage(-1, capacity));
+        ui.right(&format!("{}/{}", page + 1, pages), footer.cut_right(36.0), 10.0, 500, c.dim);
+    }
+    if st.cfg.home.sessions {
+        ui.text(tr("Local metadata · session or app as indicated"), footer, 9.5, 400, c.faint);
     } else {
         ui.text(tr("Heartbeat: up to 120 s"), footer, 10.5, 400, c.faint);
     }

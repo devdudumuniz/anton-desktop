@@ -278,6 +278,8 @@ pub struct Home {
     pub resources: bool,
     /// Activity explicitly published to our local activity.json feed.
     pub activity: bool,
+    /// Opt-in, metadata-only discovery of local coding sessions. Never enabled implicitly.
+    pub sessions: bool,
     pub media: bool,
     pub timer: bool,
     pub stash: bool,
@@ -412,7 +414,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { resources: true, activity: true, media: false, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
+        Self { resources: true, activity: true, sessions: false, media: false, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -546,6 +548,7 @@ mod tests {
             assert_eq!(c.bar.icon_size, 24.0);
             assert_eq!(c.bar.order, [Island::Memory, Island::Cpu, Island::Status, Island::Pill, Island::Apps]);
             assert!(c.home.resources && c.home.activity);
+            assert!(!c.home.sessions, "local session discovery needs explicit opt-in, including older profiles");
             assert!(!c.home.media && !c.home.timer && !c.home.stash && !c.home.todo && !c.home.calendar);
             assert!(!c.reads_notifications() && !c.feeds.clipboard && !c.alerts.shots);
             assert!(!c.general.updates && !c.general.screen_time);
@@ -557,9 +560,10 @@ mod tests {
 
     #[test]
     fn explicit_opt_ins_and_local_cards_round_trip() {
-        let c = Config::parse("[general]\nscreen_time = true\n[ai]\ncodex = true\n[home]\nactivity = false\nresources = false\n");
+        let c = Config::parse("[general]\nscreen_time = true\n[ai]\ncodex = true\n[home]\nactivity = false\nresources = false\nsessions = true\n");
         assert!(c.general.screen_time && c.ai.enabled());
         assert!(!c.home.resources && !c.home.activity);
+        assert!(c.home.sessions);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         let c = Config::parse("[ai]\nsources = [\"my-own-limits.json\"]\n");
         assert!(c.ai.enabled());
