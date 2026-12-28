@@ -34,6 +34,46 @@ pub struct Win {
     pub monitor: isize,
 }
 
+/// Read-only evidence about one explicitly selected native window, without its title/content.
+pub struct Observation {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub visible: bool,
+    pub foreground: bool,
+    pub foreground_hwnd: isize,
+    pub show_command: u32,
+    pub bounds: (i32, i32, i32, i32),
+}
+
+pub fn observe(h: isize) -> Option<Observation> {
+    unsafe {
+        let w = hwnd(h);
+        if h <= 0 || !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        let mut bounds = RECT::default();
+        GetWindowRect(w, &mut bounds).ok()?;
+        let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(w, &mut placement).ok()?;
+        let front = GetForegroundWindow();
+        Some(Observation {
+            hwnd: h,
+            pid,
+            minimized: IsIconic(w).as_bool(),
+            maximized: IsZoomed(w).as_bool(),
+            visible: IsWindowVisible(w).as_bool(),
+            foreground: front == w,
+            foreground_hwnd: id(front),
+            show_command: placement.showCmd,
+            bounds: (bounds.left, bounds.top, bounds.right, bounds.bottom),
+        })
+    }
+}
+
 #[derive(Clone)]
 struct Owner {
     aumid: String,

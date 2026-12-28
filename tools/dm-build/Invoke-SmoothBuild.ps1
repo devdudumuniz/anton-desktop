@@ -44,10 +44,8 @@ $job = & 'D:\dm-hub\tools\execution\Invoke-DmDockerJob.ps1' `
     -Project smooth -Agent smooth-build -Task $Task `
     -Purpose windows-dmpulse-local-fork -Lifecycle ephemeral -RunArgs $argsList
 $job | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $recordDirectory 'job.json') -Encoding utf8
-foreach ($name in @('manifest.json', 'receipt.json', 'stdout.log', 'stderr.log', 'container.id')) {
-    $path = Join-Path $job.Directory $name
-    if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination (Join-Path $recordDirectory $name) }
-}
+# The canonical job directory already owns the logs and receipt. Do not duplicate them.
+# Its artifact is a live downstream input until Defender/desktop acceptance is collected.
 if (!$job.Verified -or $job.ExitCode -ne 0) {
     $job | ConvertTo-Json -Depth 5
     throw "Build ou conciliação falhou. Preserve $($job.Directory)."

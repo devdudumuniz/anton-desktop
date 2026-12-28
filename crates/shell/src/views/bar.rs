@@ -12,7 +12,8 @@ use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
-pub const PILL_H: f32 = 46.0;
+/// Resting content shares the app dock's height and edge alignment.
+pub const PILL_H: f32 = H;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -558,6 +559,12 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+/// Centre the title and subtitle as one block, including while the pill animates.
+fn pill_lines(r: Rect) -> (Rect, Rect) {
+    let mut lines = r.center(r.w, 34.0);
+    (lines.cut_top(18.0), lines)
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
@@ -589,8 +596,9 @@ fn pill(f: &mut Flow, st: &State) {
                 if n > 1 {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                let (title_row, subtitle_row) = pill_lines(r);
+                ui.text(&title, title_row, 13.0, 600, c.text);
+                ui.text(doing(a.phase), subtitle_row, 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }
@@ -609,7 +617,12 @@ fn pill(f: &mut Flow, st: &State) {
             let shown = w.clamp(60.0, 210.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+                let (title, artist) = if t.artist.is_empty() {
+                    (r, None)
+                } else {
+                    let (title, artist) = pill_lines(r);
+                    (title, Some(artist))
+                };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.look.animations {
                     ui.out.marquee = Some((title, t.title.clone(), style));
@@ -695,8 +708,9 @@ fn pill(f: &mut Flow, st: &State) {
             let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (title_row, subtitle_row) = pill_lines(r);
+                ui.text(title, title_row, 13.0, 600, c.text);
+                ui.text(sub, subtitle_row, 11.5, 400, c.dim);
             });
             f.gap(20.0);
         }
@@ -777,6 +791,64 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resting_islands_keep_the_same_edges_with_music_at_any_scale() {
+        use super::*;
+        use smooth_core::config::Edge;
+        use smooth_platform::media::Track;
+        use std::time::Instant;
+
+        let shared = smooth_compose::Gfx::fonts().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        for scale in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
+            for edge in [Edge::Bottom, Edge::Top] {
+                st.cfg.bar.edge = edge;
+                for width in [0.0_f32, 900.0] {
+                    st.cfg.bar.width = width;
+                    for music in [false, true] {
+                        st.track = music.then(|| Track {
+                            app: "test-player".into(),
+                            title: "Test track".into(),
+                            artist: "Test artist".into(),
+                            cover: None,
+                            playing: true,
+                            position: 0.0,
+                            duration: 60.0,
+                            at: Instant::now(),
+                            can_next: false,
+                            can_prev: false,
+                            can_seek: false,
+                            sources: 1,
+                        });
+                        let mut ctx = Ctx { apps: 0, monitor: 0, w: 1920.0 / scale, h: 1080.0 / scale };
+                        let row = crate::layout::islands(&st, &shared, &mut ctx, None);
+                        let dock = row.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+                        for (island, r) in row {
+                            assert!(
+                                (r.y - dock.y).abs() < 0.01 && (r.bottom() - dock.bottom()).abs() < 0.01,
+                                "{island:?} is not aligned with apps: {r:?} vs {dock:?} at scale {scale}, {edge:?}, music={music}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pill_lines_and_previews_fit_inside_the_compact_height() {
+        use super::*;
+        for height in [H, 46.0, 62.0, 300.0] {
+            let area = rect(17.0, 29.0, 180.0, height);
+            let (title, subtitle) = pill_lines(area);
+            assert!(title.y >= area.y && subtitle.bottom() <= area.bottom());
+            assert_eq!(title.bottom(), subtitle.y);
+            assert_eq!(title.y - area.y, area.bottom() - subtitle.bottom());
+        }
+        assert!(SHOT_H <= H - 6.0, "a screenshot keeps at least three pixels of vertical padding");
+    }
+
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;

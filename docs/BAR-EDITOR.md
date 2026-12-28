@@ -2,6 +2,8 @@
 
 O DM Pulse usa o código-fonte do Smooth e gera seu próprio executável. O editor altera a barra do aplicativo; não modifica arquivos ou a aparência da barra nativa do Windows.
 
+Os blocos em repouso usam a mesma altura de 40 px e os mesmos alinhamentos superior/inferior. Conteúdo temporário, como uma notificação, pode expandir. Painéis flutuantes vêm ligados: o Iniciar abre acima do dock e fecha ao clicar fora, mantendo a barra em seu lugar.
+
 Abra o painel inicial e clique na engrenagem para ir diretamente a **Configurações → Barra → Forma e tamanho**.
 
 - **Raio dos cantos:** arraste o slider ou digite um inteiro de 0 a 24. Zero deixa os cantos retos. O raio efetivo respeita a altura e a largura de cada ilha.

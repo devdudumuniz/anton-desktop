@@ -1435,7 +1435,8 @@ impl App {
 
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
-        let list = self.lister.list();
+        // Home/Settings have a native app identity, but must not become tasks in their own dock.
+        let list: Vec<_> = self.lister.list().into_iter().filter(|w| !self.screens.iter().any(|s| s.input == w.hwnd)).collect();
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();

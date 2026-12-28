@@ -392,7 +392,7 @@ impl Default for Bar {
             order: vec![Memory, Cpu, Status, Pill, Apps],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
-            floating_panels: false,
+            floating_panels: true,
             hide: Hide::Never,
             reserve_space: false,
             icon_size: 24.0,
@@ -630,8 +630,9 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
-        assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
-        c.bar.floating_panels = true;
+        assert!(Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        // Explicit older preferences remain respected when the default changes.
+        c.bar.floating_panels = false;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

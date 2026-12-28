@@ -92,6 +92,36 @@ fn set_state(state: u32) {
     }
 }
 
+/// Native Explorer preference only; this does not hide a window or claim its recovery note.
+/// Since Windows 7, GETSTATE need not return ALWAYSONTOP. Only AUTOHIDE is verifiable here.
+pub fn native_state() -> Option<u32> {
+    let h = explorer_bars().into_iter().next()?;
+    Some(unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(h)) } as u32)
+}
+
+/// Apply the documented native taskbar flags without replacing Explorer or restarting it.
+pub fn set_native_state(state: u32) -> std::result::Result<u32, &'static str> {
+    if state & !(ABS_AUTOHIDE | ABS_ALWAYSONTOP) != 0 {
+        return Err("Native taskbar state must be between 0 and 3");
+    }
+    if native_state().is_none() {
+        return Err("Explorer taskbar was not found");
+    }
+    if hidden() {
+        return Err("Restore shell taskbar ownership before changing the native preference");
+    }
+    set_state(state);
+    for _ in 0..40 {
+        if let Some(actual) = native_state() {
+            if actual & ABS_AUTOHIDE == state & ABS_AUTOHIDE {
+                return Ok(actual);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("Explorer did not confirm the native auto-hide preference")
+}
+
 /// Whoever asks Explorer for something waits for its answer, and on some computers that takes very long. So a thread
 /// of its own does the asking, one thing after the other, and the interface never stands still for it.
 fn ask(what: impl FnOnce() + Send + 'static) {

@@ -37,10 +37,14 @@ O cache Cargo copiado da imagem e o target ficam em
 único dentro do contêiner. O script exige 22 GiB livres antes do build para
 preservar a reserva de 20 GiB após a operação.
 
-O wrapper mantém os originais em `D:\dm-hub\temp\smooth\job-*`. O script copia
-os logs e recibos para uma subpasta única da tarefa em
-`D:\dm-hub\temp\smooth\editor-20261228`, mantendo ambos até validação do titular.
-É possível escolher outra subpasta do mesmo projeto por `-EvidenceRoot`.
+O wrapper coleta os originais em `D:\dm-hub\temp\smooth\job-*`. O script grava
+somente a referência do job na pasta da tarefa, sem duplicar logs. É possível
+escolher outra subpasta do mesmo projeto por `-EvidenceRoot`. Esses temporários
+ficam ativos enquanto o executável é entrada para Defender e aceite desktop.
+Ao encerrar a missão, consolide o recibo, hashes e evidências indispensáveis no
+privado `runtime/windows/recovery`; depois confirme ausência de consumidores e
+recuperabilidade antes de descartar os artefatos/cache autorizados. Não retenha
+pastas de job por rotina nem remova dados únicos ou recuperação ativa.
 
 `build.sh` executa os testes de `smooth-core`, `smooth-motion` e `smooth-shapes`
 em Linux, gera o release Windows com as dependências bloqueadas e offline,
@@ -56,6 +60,6 @@ do código de teste Windows, **sem executar os testes**. A distinção fica em
 substitui rodar esses testes num ambiente Windows adequado.
 
 Sucesso de Cargo não basta: confirme `ExitCode=0`, `Capture=true`, `Verified=true`,
-ID completo e finalização no recibo do wrapper. Preserve os artefatos e caches;
-não os exclua sem validação e autorização do titular. Uma compilação nova também
+ID completo e finalização no recibo do wrapper. Aplique o ciclo de vida global
+vigente ao encerrar os consumidores dos artefatos e caches. Uma compilação nova também
 exige Defender, fluxo normal do SmartScreen e confirmação visual antes de uso.

@@ -38,7 +38,8 @@ pub fn autostart() -> bool {
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        // Login opens just the dock, preserving Windows shortcuts and native taskbar recovery.
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\" --desktop", exe().display()))
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
@@ -96,7 +97,7 @@ pub fn install() -> Done {
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\" --desktop"))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
     }

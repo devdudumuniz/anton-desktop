@@ -355,6 +355,14 @@ impl App {
         }
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            // A floating Start menu closes on the empty dock too, not only on focus loss.
+            // Interactive app icons keep their own normal actions in the branch below.
+            if self.st.cfg.bar.floating_panels && self.panel() == Some(&What::Start) && matches!(slot, Slot::Bar(_)) {
+                self.close(false);
+                if button != Button::Right {
+                    return;
+                }
+            }
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
