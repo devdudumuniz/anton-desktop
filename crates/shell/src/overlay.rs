@@ -46,7 +46,7 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    if st.cfg.bar.floating_panels {
+    if st.cfg.bar.floating_panels || matches!(w, What::Widget(Island::Resources)) {
         None
     } else {
         panel_owner(w)
@@ -58,6 +58,7 @@ pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
+        What::Widget(Island::Resources) => Some(Island::Resources),
         _ => None,
     }
 }
@@ -996,6 +997,8 @@ mod tests {
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
+            assert_eq!(grows_from(&st, &What::Widget(Island::Resources)), None, "resource details never displace their compact island");
+            assert_eq!(panel_owner(&What::Widget(Island::Resources)), Some(Island::Resources), "hover can cross from the owner to its popup");
         }
     }
     #[test]

@@ -95,6 +95,7 @@ pub enum Island {
     Status,
     Pill,
     Apps,
+    Resources,
     Memory,
     Cpu,
     Disk,
@@ -112,6 +113,7 @@ impl Island {
         Island::Status,
         Island::Pill,
         Island::Apps,
+        Island::Resources,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -187,6 +189,8 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Version of the CPU/memory layout migration, not a runtime resource limit.
+    pub resources_layout: u8,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -391,7 +395,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Memory, Cpu, Status, Pill, Apps],
+            order: vec![Resources, Status, Pill, Apps],
+            resources_layout: 1,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: true,
@@ -414,7 +419,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { resources: true, activity: true, sessions: false, media: false, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
+        Self { resources: false, activity: true, sessions: false, media: false, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -493,6 +498,17 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
+        // Presence is checked in the original table: section defaults deliberately use the new
+        // layout, whereas a legacy file without the marker needs one idempotent migration.
+        let legacy_resources = t.get("bar").and_then(toml::Value::as_table).is_some_and(|bar| !bar.contains_key("resources_layout"));
+        if legacy_resources && !c.bar.order.contains(&Island::Resources) {
+            if let Some(at) = c.bar.order.windows(2).position(|pair| matches!(pair, [Island::Cpu, Island::Memory] | [Island::Memory, Island::Cpu])) {
+                c.bar.order.splice(at..at + 2, [Island::Resources]);
+                // These same details now live over the resource island, leaving Home to agents.
+                c.home.resources = false;
+            }
+        }
+        c.bar.resources_layout = 1;
         c.repair();
         c
     }
@@ -546,8 +562,9 @@ mod tests {
             let c = Config::parse(text);
             assert_eq!(c.general.language, "pt");
             assert_eq!(c.bar.icon_size, 24.0);
-            assert_eq!(c.bar.order, [Island::Memory, Island::Cpu, Island::Status, Island::Pill, Island::Apps]);
-            assert!(c.home.resources && c.home.activity);
+            assert_eq!(c.bar.order, [Island::Resources, Island::Status, Island::Pill, Island::Apps]);
+            assert_eq!(c.home.resources, text.contains("resources = true"));
+            assert!(c.home.activity);
             assert!(!c.home.sessions, "local session discovery needs explicit opt-in, including older profiles");
             assert!(!c.home.media && !c.home.timer && !c.home.stash && !c.home.todo && !c.home.calendar);
             assert!(!c.reads_notifications() && !c.feeds.clipboard && !c.alerts.shots);
@@ -567,6 +584,33 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         let c = Config::parse("[ai]\nsources = [\"my-own-limits.json\"]\n");
         assert!(c.ai.enabled());
+    }
+
+    #[test]
+    fn legacy_adjacent_resources_move_once_without_touching_agent_options() {
+        for pair in ["'memory', 'cpu'", "'cpu', 'memory'"] {
+            let old = format!("[bar]\norder = [{pair}, 'status', 'pill', 'apps']\nwidth = 1200\ncorner_radius = 12\n[home]\nresources = true\nactivity = true\nsessions = true\ntodo = true\n");
+            let c = Config::parse(&old);
+            assert_eq!(c.bar.order, [Island::Resources, Island::Status, Island::Pill, Island::Apps]);
+            assert_eq!(c.bar.resources_layout, 1);
+            assert_eq!((c.bar.width, c.bar.corner_radius), (1200.0, 12.0));
+            assert!(!c.home.resources);
+            assert!(c.home.activity && c.home.sessions && c.home.todo);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
+    }
+
+    #[test]
+    fn resource_migration_preserves_separate_custom_islands_and_explicit_new_choices() {
+        for order in ["'memory', 'status', 'cpu', 'pill', 'apps'", "'cpu', 'status', 'pill', 'apps'", "'resources', 'memory', 'cpu', 'status', 'pill', 'apps'"] {
+            let text = format!("[bar]\norder = [{order}]\n[home]\nresources = true\n");
+            let c = Config::parse(&text);
+            assert!(c.home.resources, "a custom layout is not the legacy adjacent pair");
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
+        let c = Config::parse("[bar]\nresources_layout = 1\norder = ['memory', 'cpu', 'status', 'pill', 'apps']\n[home]\nresources = true\n");
+        assert!(c.home.resources);
+        assert_eq!(c.bar.order[0..2], [Island::Memory, Island::Cpu]);
     }
 
     #[test]

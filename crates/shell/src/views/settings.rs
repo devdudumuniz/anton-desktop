@@ -183,6 +183,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Tray => tr("Tray icons"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
+        Island::Resources => tr("CPU and memory"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
@@ -539,7 +540,7 @@ fn shape(l: &mut List) {
             l.ui.p.fill(mini, bar.radius_for(r.w, r.h) * scale, if accent { c.accent.alpha(0.22) } else { c.raised });
             if mini.w >= 18.0 && mini.h >= 13.0 {
                 let glyph = match island {
-                    Island::Cpu => g::CPU,
+                    Island::Cpu | Island::Resources => g::CPU,
                     Island::Memory => g::MEMORY,
                     Island::Status => g::CLOCK,
                     Island::Pill => g::HOME,

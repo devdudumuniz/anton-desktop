@@ -6,10 +6,12 @@ Fork de [fursonek/smooth](https://github.com/fursonek/smooth), com painel local 
 - Preferências separadas em `%LOCALAPPDATA%\DMPulse`; `SMOOTH_HOME` permite uma pasta isolada.
 - Editor da barra com sliders, números, largura automática/manual, prévia e restauração de formato; acesse pela engrenagem do painel inicial.
 - Blocos em repouso com 40 px de altura. Iniciar abre acima do dock; clique fora fecha o painel. Painéis flutuantes são o padrão.
+- A candidata inclui [CPU e RAM em um bloco único](docs/RESOURCE-CARD.md), com detalhes por hover, e remove o fundo colorido dos ícones sem remover o movimento. Ainda depende de build e aceite Windows.
 - O [perfil diário](docs/DESKTOP-STARTUP.md) inicia com `--desktop`, reaplicando a ocultação automática nativa. A ativação tem snapshot e rollback por usuário.
 - Perfil inicial em português, ícones 24 px. Integrações de contas, limites de IA, clipboard, notificações, tempo de uso e atualização automática desligadas.
 - O feed explícito continua em `activity.json`. A opção [Sessões locais de programação](docs/LOCAL-SESSIONS.md), desligada por padrão, acrescenta metadados de Codex, Claude Code e Antigravity; mensagens não são extraídas, retidas nem exibidas. Não deduz trabalho pela existência de um processo.
 - A proposta 0.6.4 está em revisão, sem build ou aceite Windows: a manutenção DEV suspendeu novas admissões Docker. O runtime homologado continua sendo 0.6.3.
+- [Widgets próprios de desktop, notícias e oportunidades](docs/OWN-WIDGETS.md): requisitos e etapas registrados, ainda não implementados. Tela de bloqueio exige provider Windows próprio, além do executável portátil.
 - [Como criar seus cards e publicar atividade](docs/DESKTOP-DM.md) · [Compilar em Docker](tools/dm-build/README.md).
 - [Validação do DM Pulse 0.6.3](docs/VALIDATION-0.6.3.md): build, Defender, Iniciar, ações do dock e rollback observados no Windows. As validações anteriores ficam como histórico.
 

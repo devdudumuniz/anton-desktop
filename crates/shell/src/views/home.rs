@@ -12,7 +12,7 @@ use smooth_core::{rect, Rect};
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
-const RESOURCES: f32 = 100.0;
+pub const RESOURCES: f32 = 100.0;
 const ACTIVITY: f32 = 240.0;
 const ACTIVITY_ROW: f32 = 42.0;
 const ACTIVITY_ROWS: usize = 3;
@@ -153,7 +153,7 @@ pub fn draw(ui: &mut Ui) {
 }
 
 /// No generated history or inferred activity: both values come from the OS sampler.
-fn resources(ui: &mut Ui, r: Rect) {
+pub fn resources(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let columns = r.columns(2, 10.0);
     let sampled = st.stats.mem_total > 0;

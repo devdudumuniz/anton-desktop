@@ -275,6 +275,15 @@ impl App {
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
+        let resources = matches!(hit, Some((_, Slot::Bar(Island::Resources), _)))
+            && matches!(spot, Some((Act::Toggle(What::Widget(Island::Resources)), _)));
+        if resources && (self.soft || self.shown.panel.is_none()) {
+            self.cancel(Tick::Unhover);
+            if self.panel() != Some(&What::Widget(Island::Resources)) {
+                self.after(Tick::Tip, rest);
+            }
+            return;
+        }
         let windows = match &spot {
             Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
@@ -287,6 +296,10 @@ impl App {
                 (Some(_), Some(What::Windows(_))) => {
                     self.cancel(Tick::Unhover);
                     self.after(Tick::Tip, 60);
+                }
+                (Some(_), Some(What::Widget(Island::Resources))) => {
+                    self.cancel(Tick::Unhover);
+                    self.after(Tick::Tip, rest);
                 }
                 _ if over_it => self.cancel(Tick::Unhover),
                 _ => self.after(Tick::Unhover, 260),
@@ -316,6 +329,13 @@ impl App {
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
+        if slot == Slot::Bar(Island::Resources) && matches!(s.act, Act::Toggle(What::Widget(Island::Resources))) {
+            if self.soft || self.shown.panel.is_none() {
+                self.open_soft(What::Widget(Island::Resources), mon, r);
+                self.after(Tick::Stats, 0);
+            }
+            return;
+        }
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
             if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
                 if self.soft || self.shown.panel.is_none() {
