@@ -1,4 +1,4 @@
-//! A single-line text field without the drawing. Positions count characters, not bytes.
+//! Text fields. Positions count characters, not bytes. Only the chat opts into line breaks.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Preedit {
@@ -113,6 +113,17 @@ impl TextBox {
     pub fn insert(&mut self, s: &str) {
         // One line only: pasted line breaks become spaces.
         let clean = Self::clean_line(s);
+        self.insert_clean(&clean);
+    }
+    pub fn insert_message(&mut self, s: &str) {
+        let clean: String = s.replace("\r\n", "\n").chars().map(|c| match c {
+            '\r' | '\n' => '\n',
+            c if c.is_control() => ' ',
+            _ => c,
+        }).collect();
+        self.insert_clean(&clean);
+    }
+    fn insert_clean(&mut self, clean: &str) {
         let (a, b) = self.selection();
         // Nothing that is typed here is longer; a whole log pasted by mistake is.
         const MOST: usize = 2000;
@@ -185,6 +196,20 @@ impl TextBox {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chat_keeps_breaks_and_replaces_a_selection_in_characters() {
+        let mut t = super::TextBox::new("ação");
+        t.insert_message("\r\n");
+        t.insert_message("Lia\t1");
+        assert_eq!(t.text, "ação\nLia 1");
+        t.anchor = 5;
+        t.insert_message("revisar\n");
+        assert_eq!(t.text, "ação\nrevisar\n");
+        let mut other = super::TextBox::default();
+        other.insert("um\ndois");
+        assert_eq!(other.text, "um dois");
+    }
+
     use super::*;
     #[test]
     fn typing_and_deleting_polish() {

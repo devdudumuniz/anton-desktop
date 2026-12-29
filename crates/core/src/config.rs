@@ -284,6 +284,11 @@ pub struct Home {
     pub activity: bool,
     /// Opt-in, metadata-only discovery of local coding sessions. Never enabled implicitly.
     pub sessions: bool,
+    /// Desktop pins are independent of the bar and agent source permissions.
+    pub desktop_resources: bool,
+    pub desktop_agents: bool,
+    pub desktop_news: bool,
+    pub desktop_bids: bool,
     pub media: bool,
     pub timer: bool,
     pub stash: bool,
@@ -313,6 +318,9 @@ pub struct SearchCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Alerts {
+    /// Zero leaves the existing local sampling schedule and all notifications unchanged.
+    pub cpu_pressure: u8,
+    pub memory_pressure: u8,
     pub do_not_disturb: bool,
     pub in_pill: bool,
     pub codes: bool,
@@ -346,11 +354,38 @@ pub struct Ai {
     /// Execution is an explicit opt-in, separate from metadata discovery.
     pub execution: bool,
     pub codex_cli: String,
+    pub preferences: crate::preferences::Preferences,
+    pub private_conversation: bool,
+    pub whisper: bool,
+    pub whisper_cli: String,
+    pub specialist_root: String,
+    pub whisper_model: String,
     /// Local Windows speech recognizer; audio is never retained.
     pub voice: bool,
     pub wake_word: String,
-    /// Off by default: recognized speech is offered as a draft first.
+    /// Opt in to local questions. A transcript alone never authorizes an agent action.
     pub voice_send: bool,
+    pub voice_organizer: bool,
+    pub continuous: bool,
+    pub voice_preview: bool,
+    pub push_to_talk: bool,
+    pub read_aloud: bool,
+    pub speech_rate: i32,
+    pub speech_volume: u16,
+    pub speech_voice: usize,
+    pub quiet_nights: bool,
+    pub decisions_only: bool,
+    pub quiet_start: u8,
+    pub quiet_end: u8,
+    pub detailed_speech: bool,
+    pub routine: Option<crate::routines::Routine>,
+    /// Only explicitly requested Codex turn identifiers, never body, tool output or history.
+    pub watches: Vec<crate::assistant::Watch>,
+    /// Write before sending. Never persist prompts, only the threads awaiting reconciliation.
+    pub unconfirmed_sessions: Vec<String>,
+    pub zuza_pending: Vec<String>,
+    pub zuza_receipts: Vec<crate::assistant::ZuzaReceipt>,
+    pub zuza_reviews: Vec<crate::assistant::PendingReview>,
     /// Read what T3 Code knows.
     pub t3: bool,
     /// Read what the Claude app and Claude Code tell.
@@ -429,7 +464,11 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { resources: false, activity: true, sessions: false, media: false, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25 }
+        Self {
+            resources: false, activity: true, sessions: false,
+            desktop_resources: false, desktop_agents: false, desktop_news: false, desktop_bids: false,
+            media: false, timer: false, stash: false, todo: false, notifications: false, calendar: false, focus_minutes: 25,
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -444,7 +483,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: false, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
+        Self { cpu_pressure: 0, memory_pressure: 0, do_not_disturb: false, in_pill: false, codes: false, seconds: 6, agents: Agents::Off, shots: false, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -460,10 +499,29 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { team_tasks: false, execution: false, codex_cli: String::new(), voice: false, wake_word: "Anton".into(), voice_send: false, t3: false, claude: false, codex: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: false, accounts: BTreeMap::new() }
+        Self {
+            team_tasks: false, execution: false, codex_cli: String::new(), voice: false, wake_word: "Anton".into(),
+            preferences: Default::default(), whisper: false, whisper_cli: String::new(), whisper_model: String::new(),
+            specialist_root: String::new(),
+            private_conversation: false,
+            voice_send: false, voice_organizer: false, continuous: false, voice_preview: false, push_to_talk: false, read_aloud: false, speech_rate: 0,
+            quiet_start: 22, quiet_end: 7, decisions_only: false,
+            speech_volume: 75, speech_voice: 0, quiet_nights: false, detailed_speech: false, routine: None, watches: vec![],
+            unconfirmed_sessions: vec![],
+            zuza_pending: vec![], zuza_receipts: vec![], zuza_reviews: vec![],
+            t3: false, claude: false, codex: false, sources: vec![], number: Number::Fullest, count: Count::Left,
+            detail: Detail::Rings, warn: false, accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
+    pub fn silent_at(&self, local_seconds: i64) -> bool {
+        if !self.quiet_nights { return false; }
+        let (start, end) = (self.quiet_start, self.quiet_end);
+        let hour = (crate::date::minutes(local_seconds) / 60) as u8;
+        if start >= 24 || end >= 24 || start == end { return true; }
+        if start < end { (start..end).contains(&hour) } else { hour >= start || hour < end }
+    }
     /// With no opted-in source, do not even discover account files.
     pub fn enabled(&self) -> bool {
         self.t3 || self.claude || self.codex || !self.sources.is_empty()
@@ -546,6 +604,9 @@ impl Config {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        for limit in [&mut self.alerts.cpu_pressure, &mut self.alerts.memory_pressure] {
+            if !matches!(*limit, 80 | 90 | 95) { *limit = 0; }
+        }
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
     pub fn load(path: &Path) -> Config {
@@ -576,13 +637,86 @@ mod tests {
             assert_eq!(c.home.resources, text.contains("resources = true"));
             assert!(c.home.activity);
             assert!(!c.home.sessions, "local session discovery needs explicit opt-in, including older profiles");
+            assert!(!c.home.desktop_resources && !c.home.desktop_agents && !c.home.desktop_news && !c.home.desktop_bids);
             assert!(!c.home.media && !c.home.timer && !c.home.stash && !c.home.todo && !c.home.calendar);
             assert!(!c.reads_notifications() && !c.feeds.clipboard && !c.alerts.shots);
             assert!(!c.general.updates && !c.general.screen_time);
             assert!(!c.general.replace_taskbar && !c.general.win_key && !c.general.alt_tab && !c.general.clips_key && !c.general.media_keys);
             assert!(!c.ai.enabled());
             assert!(!c.ai.team_tasks && !c.ai.execution && !c.ai.voice && !c.ai.voice_send, "agent tasks, execution and microphone are separate opt-ins");
+            assert!(!c.ai.push_to_talk && !c.ai.continuous && !c.ai.read_aloud && !c.ai.voice_organizer);
+            assert!(!c.ai.whisper && c.ai.whisper_cli.is_empty() && c.ai.whisper_model.is_empty());
+            assert!(c.ai.watches.is_empty() && c.ai.routine.is_none());
+            assert!(c.ai.unconfirmed_sessions.is_empty());
+            assert!(c.ai.zuza_pending.is_empty() && c.ai.zuza_receipts.is_empty());
             assert!(c.feeds.github.is_empty() && c.feeds.calendars.is_empty() && c.weather.town.is_none());
+        }
+    }
+
+    #[test]
+    fn desktop_pins_round_trip_independently_of_source_permissions() {
+        let c = Config::parse("[home]\ndesktop_resources = true\ndesktop_agents = true\ndesktop_bids = true\n");
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert!(saved.home.desktop_resources && saved.home.desktop_agents && saved.home.desktop_bids);
+        assert!(!saved.home.desktop_news && !saved.home.sessions && !saved.ai.team_tasks);
+    }
+
+    #[test]
+    fn silence_observes_local_hours_across_midnight() {
+        let mut ai = Config::parse("").ai;
+        assert!(!ai.silent_at(0));
+        ai.quiet_nights = true;
+        assert!(ai.silent_at(22 * 3600) && ai.silent_at(6 * 3600));
+        assert!(!ai.silent_at(7 * 3600) && !ai.silent_at(21 * 3600));
+        ai.quiet_start = 1;
+        assert!(!ai.silent_at(0) && ai.silent_at(3600));
+        ai.quiet_end = 1;
+        assert!(ai.silent_at(12 * 3600));
+    }
+
+    #[test]
+    fn assistant_preferences_round_trip_without_a_transcript() {
+        let mut c = Config::parse("");
+        c.ai.unconfirmed_sessions.push("00000000-0000-0000-0000-000000000020".into());
+        crate::preferences::command("prefira Codex para o projeto Aurora", &mut c.ai.preferences).unwrap();
+        assert_eq!(c.ai.preferences.projects.len(), 1);
+        c.ai.routine = Some(crate::routines::Routine { enabled: true, last_date: Some(20400), ..Default::default() });
+        c.ai.team_tasks = true;
+        c.ai.read_aloud = true;
+        c.ai.speech_volume = 25;
+        c.ai.quiet_nights = true;
+        c.ai.execution = true;
+        c.home.sessions = true;
+        c.ai.watches.push(crate::assistant::Watch {
+            thread: "00000000-0000-0000-0000-000000000020".into(), turn: "turn-7".into(), requested: 100,
+        });
+        let text = toml::to_string_pretty(&c).unwrap();
+        let restored = Config::parse(&text);
+        assert_eq!(restored.ai, c.ai);
+        assert!(!restored.ai.voice);
+        assert!(!text.contains("transcript"));
+    }
+
+    #[test]
+    fn zuza_recovery_only_serializes_identifiers_and_scope() {
+        let mut c = Config::parse("");
+        c.ai.zuza_pending.push("tenant:destination:attempt".into());
+        c.ai.zuza_receipts.push(crate::assistant::ZuzaReceipt {
+            tenant_id: "tenant".into(), project_key: "Aurora".into(), from_session_id: "source".into(),
+            to_session_id: "destination".into(), message_id: "message".into(), delivery_id: "delivery".into(),
+            correlation_id: "attempt".into(), native_target: Some((crate::sessions::Provider::Claude, "native".into())),
+            forwarded: false, reviewer: Some(crate::sessions::Provider::Codex), review_of: None, notice_of: None,
+        });
+        c.ai.zuza_reviews.push(crate::assistant::PendingReview {
+            source: c.ai.zuza_receipts[0].clone(), message_id: "result".into(), sha: Some("a".repeat(40)),
+            attempt: Some("tenant:reviewer:attempt".into()),
+        });
+        c.ai.decisions_only = true;
+        let text = toml::to_string_pretty(&c).unwrap();
+        let restored = Config::parse(&text);
+        assert_eq!(restored.ai, c.ai);
+        for field in ["zuza_token", "zuza_instruction", "zuza_code", "dm_qr_claim", "grants", "nominated", "expires"] {
+            assert!(!text.contains(field));
         }
     }
 
