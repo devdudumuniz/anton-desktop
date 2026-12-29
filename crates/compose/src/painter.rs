@@ -277,6 +277,48 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    /// A ram for the compact memory readout. One neutral stroke, mirrored around the nose.
+    pub fn ram(&self, a: Rect, col: Color) {
+        let scale = a.w.min(a.h) / 24.0;
+        if scale <= 0.0 || col.a <= 0.0 || !self.sees(a) {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            for side in [-1.0, 1.0] {
+                let at = |x: f32, y: f32| v2(a.cx() + (x - 12.0) * side * scale, a.cy() + (y - 12.0) * scale);
+                let curve = |x, y, u, v, end_x, end_y| {
+                    s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: at(x, y),
+                        point2: at(u, v),
+                        point3: at(end_x, end_y),
+                    });
+                };
+                s.BeginFigure(at(10.4, 6.75), D2D1_FIGURE_BEGIN_HOLLOW);
+                curve(8.8, 1.85, 1.3, 1.9, 1.3, 9.35);
+                curve(1.3, 12.75, 3.05, 14.65, 5.15, 14.65);
+                curve(8.15, 14.65, 8.1, 9.65, 5.95, 9.65);
+                curve(4.85, 9.65, 4.5, 10.5, 4.7, 11.45);
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.BeginFigure(at(12.0, 6.55), D2D1_FIGURE_BEGIN_HOLLOW);
+                curve(10.35, 6.55, 8.35, 6.95, 7.0, 8.75);
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.BeginFigure(at(7.45, 12.4), D2D1_FIGURE_BEGIN_HOLLOW);
+                curve(8.25, 14.1, 9.25, 14.55, 9.4, 17.5);
+                curve(9.5, 20.0, 10.4, 21.15, 12.0, 21.15);
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.BeginFigure(at(9.75, 11.4), D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddLine(at(10.4, 11.85));
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+                s.BeginFigure(at(11.2, 17.35), D2D1_FIGURE_BEGIN_HOLLOW);
+                s.AddLine(at(12.0, 17.75));
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, 1.64 * scale, &self.gfx.shared.round) }
+        }
+    }
+
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {

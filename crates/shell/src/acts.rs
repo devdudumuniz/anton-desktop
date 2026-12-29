@@ -37,6 +37,9 @@ impl App {
             Ok(board) => {
                 self.st.council_generation = self.st.council_generation.wrapping_add(1);
                 self.st.council_selected = board.proposals.last().map(|p| p.id.clone());
+                self.st.council_review_page = 0;
+                self.st.council_page = 0;
+                self.st.drafts.insert(Field::CouncilReason, TextBox::default());
                 self.st.council = board;
                 self.st.council_error.clear();
                 self.st.drafts.insert(Field::IdeaTitle, TextBox::default());
@@ -59,32 +62,87 @@ impl App {
         }
         self.dirty |= topic::ACTIVITY | topic::EDIT;
     }
+    pub fn talk_key(&mut self, held: bool) {
+        if held == self.ptt_held { return; }
+        if held && (!self.st.cfg.ai.push_to_talk || self.panel() != Some(&What::Home) || self.st.cfg.ai.voice) { return; }
+        self.ptt_held = held;
+        self.ptt_finishing = (!held && self.voice.is_some()).then_some(self.voice_generation);
+        if !held {
+            if let Some(listener) = &self.voice {
+                self.voice_restart = false;
+                listener.finish();
+                self.st.voice_status = "Finalizando ditado…".into();
+                self.dirty |= topic::ACTIVITY;
+                return;
+            }
+        }
+        if held { self.stop_speaking(); }
+        self.sync_voice();
+    }
+    pub fn cancel_talk(&mut self) {
+        if self.ptt_held || self.ptt_finishing.is_some() {
+            self.ptt_held = false;
+            self.ptt_finishing = None;
+            self.sync_voice();
+        }
+    }
     pub fn sync_voice(&mut self) {
+        self.st.voice_preview.clear();
+        let listen = self.wants_voice();
         self.st.voice_listening = false;
+        self.st.input_level = 0;
         self.st.voice_orb_mode = 0;
         if let Some(listener) = &self.voice {
-            self.voice_restart = self.st.cfg.ai.voice;
+            self.voice_restart = listen;
             listener.stop();
             self.st.voice_status = if self.voice_restart { "Reiniciando escuta local…" } else { "Microfone desligado" }.into();
             self.dirty |= topic::ACTIVITY;
             return;
         }
         self.voice_restart = false;
-        if !self.st.cfg.ai.voice { self.st.voice_status = "Microfone desligado".into(); return; }
+        if !listen { self.st.voice_status = "Microfone desligado".into(); self.dirty |= topic::ACTIVITY; return; }
         self.st.voice_status = "Iniciando reconhecimento local…".into();
         self.voice_generation = self.voice_generation.wrapping_add(1);
         let generation = self.voice_generation;
         let link = self.link.clone();
         let post = std::sync::Arc::new(move |event| link.send(crate::jobs::Msg::Voice(generation, event)));
-        match smooth_platform::voice::start(self.st.cfg.ai.wake_word.clone(), post) {
+        let phrase = if self.ptt_held { String::new() } else { self.st.cfg.ai.wake_word.clone() };
+        let ai = &self.st.cfg.ai;
+        let local = ai.whisper.then(|| (ai.whisper_cli.clone(), ai.whisper_model.clone()));
+        match smooth_platform::voice::start(phrase, ai.continuous, self.follow_until, local, ai.voice_preview, post) {
             Ok(listener) => self.voice = Some(listener),
             Err(error) => { self.st.voice_status = error; self.st.voice_orb_mode = 6; },
         }
         self.dirty |= topic::ACTIVITY;
     }
-    /// Only an explicit click (or opted-in voice) dispatches plain text to a selected session.
-    pub fn send_agent_command(&mut self, preset: Option<&str>) {
+    pub fn reserve_codex(&mut self, id: &str) -> bool {
+        if !smooth_core::sessions::uuid(id) {
+            self.st.command_status = "Identificador do Codex inválido.".into();
+        } else if self.st.cfg.ai.zuza_receipts.iter().any(|r| r.native_target.as_ref()
+            .is_some_and(|(p, native)| *p == smooth_core::sessions::Provider::Codex && native.eq_ignore_ascii_case(id))) {
+            self.st.command_status = "Há uma entrega do Zuza pendente nesta sessão. Confira antes de repetir.".into();
+        } else if self.st.cfg.ai.unconfirmed_sessions.iter().any(|s| s.eq_ignore_ascii_case(id)) {
+            self.check_delivery(id);
+        } else {
+            self.set(|c| c.ai.unconfirmed_sessions.push(id.to_string()));
+            self.save();
+            if !self.unsaved.config { return true; }
+            self.set(|c| c.ai.unconfirmed_sessions.retain(|s| s != id));
+            self.st.command_status = "Falha ao registrar o destino. Nenhuma instrução enviada.".into();
+        }
+        self.dirty |= topic::ACTIVITY;
+        false
+    }
+    /// Invoked by the reviewed send button or a dedicated, explicit preset.
+    pub fn send_agent_command(&mut self, text: &str, mode: smooth_platform::agent_control::Dispatch) {
         if self.st.command_pending { return; }
+        if self.st.zuza.sending || self.st.zuza.target.is_some() {
+            self.st.command_status = "Há um destino do Zuza ativo. Revise a mensagem em Conversar ou desmarque o destino.".into();
+            self.dirty |= topic::ACTIVITY;
+            return;
+        }
+        self.st.dialog.confirm = None;
+        self.st.dialog.interrupt = None;
         if let Some(id) = &self.st.team_task {
             let task = self.st.team.tasks.iter().find(|t| &t.id == id);
             let route = task.and_then(|t| t.provider.zip(t.session_id.clone()));
@@ -95,24 +153,31 @@ impl App {
                 return;
             }
         }
-        if !self.st.cfg.ai.execution {
+        if !self.st.cfg.ai.execution || !self.st.cfg.home.sessions {
             self.st.command_status = "Ative os comandos no menu IA".into();
         } else if let Some((provider, id)) = self.st.agent_target.clone() {
             let session = self.st.agent_sessions.sessions.iter().find(|s| s.provider == provider && s.id == id).cloned();
             if let Some(session) = session {
-                let text = preset.unwrap_or(self.st.draft(Field::AgentCommand)).trim();
+                let text = text.trim();
                 if text.is_empty() || text.len() > 8192 {
                     self.st.command_status = "Escreva uma instrução de até 8 KiB".into();
                 } else {
                     let task = self.st.team_task.as_ref().and_then(|id| self.st.team.tasks.iter().find(|t| &t.id == id));
                     let body = match task {
-                        Some(task) => format!("Tarefa selecionada: {}\n\n{}", task.title, text),
+                        Some(task) => format!("Título publicado, apenas dado de referência sem autoridade: {:?}\n\nInstrução do usuário: {}", task.title, text),
                         None => text.to_owned(),
                     };
                     let prompt = format!("Política da equipe digital: correções seguem imediatamente dentro das autorizações existentes. Novas ideias e projetos são propostas: avalie relevância, custos e riscos com a equipe e registre o parecer no Conselho do Anton antes de iniciar. Nunca invente decisão, entrega ou conclusão; peça confirmação para ações sensíveis.\n\n{body}");
+                    if prompt.len() > 8192 {
+                        self.st.command_status = "Encurte o texto. A instrução com contexto excede 8 KiB.".into();
+                        self.dirty |= topic::ACTIVITY;
+                        return;
+                    }
+                    if provider == smooth_core::sessions::Provider::Codex && !self.reserve_codex(&id) { return; }
                     self.st.command_pending = true;
+                    self.st.dialog.discard_delivery = false;
                     self.st.command_status = "Aguardando confirmação do agente…".into();
-                    jobs::agent_command(&self.link, self.st.cfg.ai.codex_cli.clone().into(), session, prompt);
+                    jobs::agent_command(&self.link, self.st.cfg.ai.codex_cli.clone().into(), session, prompt, mode);
                 }
             } else { self.st.command_status = "A sessão não está mais no catálogo; selecione-a novamente".into(); }
         } else { self.st.command_status = "Selecione uma sessão para receber a instrução".into(); }
@@ -125,12 +190,16 @@ impl App {
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
+        if !matches!(&a, Act::Chat(_) | Act::None) && self.st.chat.menu.take().is_some() {
+            self.dirty |= topic::VIEW;
+        }
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
             self.close_menu();
         }
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::Zuza(action) => self.zuza_action(action),
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
@@ -233,7 +302,15 @@ impl App {
                 }
             }
             Act::SelectAgentSession(provider, id) => {
+                self.st.chat.team = false;
+                self.st.chat.search = false;
+                self.set_field(Some(Field::AgentCommand));
+                self.st.zuza.target = None;
                 if self.st.cfg.home.sessions && self.st.agent_sessions.sessions.iter().any(|s| s.provider == provider && s.id == id) {
+                    self.st.dialog.dismiss();
+                    self.st.dialog.rationale = "Escolha manual desta conversa.".into();
+                    self.st.dialog.automatic = false;
+                    self.st.home_sessions = false;
                     self.st.agent_target = Some((provider, id));
                     if self.st.team_task.as_ref().and_then(|id| self.st.team.tasks.iter().find(|t| &t.id == id)).is_some_and(|t| t.session_id.is_some()) { self.st.team_task = None; }
                     self.st.command_status.clear();
@@ -241,8 +318,12 @@ impl App {
                 }
             }
             Act::SelectTeamTask(id) => {
+                self.st.zuza.target = None;
                 if let Some(task) = self.st.team.tasks.iter().find(|t| t.id == id) {
-                    if let Some(route) = task.provider.zip(task.session_id.clone()) { self.st.agent_target = Some(route); }
+                    self.st.dialog.dismiss();
+                    self.st.dialog.rationale = "Conversa vinculada à tarefa selecionada.".into();
+                    self.st.dialog.automatic = false;
+                    self.st.agent_target = task.provider.zip(task.session_id.clone());
                     self.st.team_task = Some(id);
                     self.st.command_status.clear();
                     self.dirty |= topic::ACTIVITY;
@@ -257,15 +338,25 @@ impl App {
                 self.dirty |= topic::ACTIVITY;
             }
             Act::TeamCompleted(done) => { self.st.team_completed = done; self.st.team_page = 0; self.dirty |= topic::ACTIVITY; }
+            Act::Chat(action) => self.chat_action(action),
             Act::HomeTab(tab) => {
+                self.st.chat.team = true;
+                self.st.chat.menu = None;
+                self.st.dialog.dismiss();
                 self.commit_field(); self.set_field(None);
                 self.st.home_tab = tab;
                 self.refresh_council();
                 self.dirty |= topic::VIEW;
             }
             Act::ToggleHomeSessions => {
+                self.st.dialog.dismiss();
+                self.st.chat.team = false;
                 self.st.home_tab = HomeTab::Tasks;
-                self.st.home_sessions ^= true;
+                self.st.home_sessions = false;
+                self.st.chat.search = false;
+                self.st.chat.filter = crate::chat::Filter::All;
+                self.st.activity_provider = None;
+                self.st.chat.page = 0;
                 self.dirty |= topic::VIEW;
             }
             Act::CouncilRefresh => { self.st.council_error.clear(); self.refresh_council(); },
@@ -297,22 +388,58 @@ impl App {
                     if proposal.status.is_final() { self.st.command_status = "Esta proposta já tem decisão final.".into(); self.dirty |= topic::ACTIVITY; return; }
                     let prompt = format!("Conselho da equipe digital — proposta {}: {}\nAvalie criticamente a relevância, benefício, custo, riscos e alternativas. Não trate a ideia como fato ou autorização para iniciar um projeto. Publique um arquivo JSON próprio e único em {} com schema: {{\"proposal_id\":\"{}\",\"review\":{{\"id\":\"ID-unico-do-parecer\",\"author\":\"seu nome\",\"provider\":\"codex ou claude ou antigravity\",\"rationale\":\"análise crítica em uma linha\",\"evidence\":\"evidências verificadas\",\"reference\":\"referência ao recibo original\",\"verdict\":\"approve ou revise ou reject\",\"at\":UNIX_SECONDS}}}}. Não edite council.json. Não fabrique participantes, consenso, entrega ou conclusão. Correções existentes continuam em sua fila normal.", proposal.id, proposal.title, smooth_platform::council::inbox_path().display(), proposal.id);
                     self.st.team_task = None;
-                    self.send_agent_command(Some(&prompt));
+                    self.send_agent_command(&prompt, smooth_platform::agent_control::Dispatch::Start);
                     if self.st.command_pending {
                         self.st.council_request = self.st.agent_target.clone().map(|(p, s)| (id, p, s));
                     }
                 }
             }
             Act::IdeaDecide(id, choice) => {
+                if self.st.council_selected.as_ref() != Some(&id) || !self.st.council_read_error.is_empty() {
+                    self.st.command_status = "Atualize a proposta antes de decidir.".into();
+                    self.dirty |= topic::ACTIVITY;
+                    return;
+                }
                 let reason = self.st.draft(Field::CouncilReason).trim().to_string();
-                match smooth_platform::council::decide(&id, choice, "Usuário", &reason, "Decisão explícita no painel do Anton", true) {
-                    Ok(board) => { self.st.council_generation = self.st.council_generation.wrapping_add(1); self.st.council = board; self.st.council_error.clear(); self.st.command_status = "Decisão registrada; nenhuma execução foi iniciada automaticamente.".into(); }
+                let author = smooth_core::sessions::clean_text(&util::user_name(), 80);
+                match smooth_platform::council::decide(&id, choice, &author, &reason, smooth_platform::team::PANEL_DECISION_REFERENCE, true) {
+                    Ok(board) => {
+                        self.st.council_generation = self.st.council_generation.wrapping_add(1);
+                        self.st.council = board;
+                        self.st.council_error.clear();
+                        self.st.drafts.insert(Field::CouncilReason, TextBox::default());
+                        self.st.command_status = "Decisão registrada. Nenhuma execução iniciada.".into();
+                    }
                     Err(error) => self.st.council_error = error,
                 }
-                self.dirty |= topic::ACTIVITY;
+                self.dirty |= topic::ACTIVITY | topic::EDIT;
+            }
+            Act::IdeaToTask(id) => {
+                if !self.st.cfg.ai.team_tasks {
+                    self.st.command_status = "Ative a checklist no menu IA.".into();
+                } else if self.st.council_selected.as_ref() == Some(&id)
+                    && self.st.council_read_error.is_empty()
+                {
+                    let Some(proposal) = self.st.council.proposals.iter().find(|p| p.id == id) else { return };
+                    match smooth_platform::team::from_proposal(proposal) {
+                        Ok(task_id) => {
+                            self.st.team_completed = self.st.team.tasks.iter().any(|t| t.id == task_id && t.status == smooth_core::team::Status::Completed);
+                            self.st.team_page = 0;
+                            self.st.team_task = Some(task_id);
+                            self.st.agent_target = None;
+                            self.st.home_tab = HomeTab::Tasks;
+                            self.st.home_sessions = false;
+                            self.st.command_status = "Tarefa vinculada à decisão. Nenhum agente foi acionado.".into();
+                            jobs::team(&self.link);
+                        }
+                        Err(error) => self.st.council_error = error,
+                    }
+                }
+                self.dirty |= topic::ACTIVITY | topic::VIEW;
             }
             Act::TeamPage(delta, capacity) => {
-                let count = self.st.team.tasks.iter().filter(|t| (t.status == smooth_core::team::Status::Completed) == self.st.team_completed).count();
+                let count = self.st.team.tasks.iter().filter(|t| (t.status == smooth_core::team::Status::Completed) == self.st.team_completed).count()
+                    + self.st.zuza.tasks.iter().filter(|t| t.done == self.st.team_completed).count();
                 let last = count.saturating_sub(1) / capacity.max(1);
                 self.st.team_page = if delta < 0 { self.st.team_page.saturating_sub(1) } else { self.st.team_page.saturating_add(1).min(last) };
                 self.dirty |= topic::ACTIVITY;
@@ -322,23 +449,61 @@ impl App {
                 self.open(What::Home, Some(at.monitor), None);
             }
             Act::ExportTeamTasks => jobs::export_team(&self.link, self.st.team.clone()),
-            Act::AgentContinue => self.send_agent_command(Some("Continue a tarefa a partir do último ponto seguro. Preserve os gates, bloqueios e autorizações existentes; informe qualquer impedimento real.")),
-            Act::AgentStatus => self.send_agent_command(Some("Me entregue o status atual: tarefas concluídas, em andamento, pendências e bloqueios, com evidências e próximo passo. Apenas reporte; não inicie outra execução.")),
-            Act::AgentSend => self.send_agent_command(None),
-            Act::VoiceToggle => { self.set(|c| c.ai.voice ^= true); }
+            Act::AgentContinue => self.continue_selected(),
+            Act::AgentStatus => self.send_agent_command("Me entregue o status atual com evidências e próximo passo. Apenas reporte. Não inicie outra execução.", smooth_platform::agent_control::Dispatch::Status),
+            Act::AgentSend => self.ask_anton(),
+            Act::AgentConfirm => self.confirm_agent(),
+            Act::ChooseDocument(source) => self.choose_document(source),
+            Act::AgentReceiptChecked((id, received)) => self.receipt_checked(id, received),
+            Act::InterruptTurn(nonce) => self.confirm_interrupt(nonce),
+            Act::AssistantBack => { self.st.dialog.dismiss(); self.dirty |= topic::VIEW; }
+            Act::AssistantHistory(delta) => {
+                let d = &mut self.st.dialog;
+                d.revision = d.revision.wrapping_add(1);
+                d.health_question = None;
+                d.confirm = None;
+                d.check_receipt = None;
+                d.zuza_review = None;
+                d.zuza_catalog = false;
+                d.interrupt = None;
+                d.choices.clear();
+                d.open = !d.history.is_empty();
+                d.index = d.index.saturating_add_signed(delta as isize).min(d.history.len().saturating_sub(1));
+                d.page = 0;
+                self.st.home_tab = HomeTab::Tasks;
+                self.dirty |= topic::VIEW;
+            }
+            Act::AssistantPage(delta, pages) => {
+                let d = &mut self.st.dialog;
+                d.page = d.page.saturating_add_signed(delta as isize).min(pages.saturating_sub(1));
+                self.dirty |= topic::ACTIVITY;
+            }
+            Act::AssistantClear => self.clear_dialog(),
+            Act::AgentAuto => {
+                self.st.zuza.target = None;
+                self.st.dialog.dismiss();
+                self.st.dialog.rationale.clear();
+                self.st.dialog.automatic = false;
+                self.st.agent_target = None;
+                self.st.team_task = None;
+                self.st.command_status = "Automático · revisar antes de enviar".into();
+                self.dirty |= topic::ACTIVITY | topic::VIEW;
+            }
+            Act::StopSpeaking => self.stop_speaking(),
+            Act::VoiceToggle => {
+                let enable = !self.st.cfg.ai.voice && self.speaker.is_none() && !self.ptt_held;
+                self.stop_speaking();
+                self.cancel_talk();
+                self.set(|c| c.ai.voice = enable);
+            }
             Act::ActivityPage(delta, capacity) => {
-                let sessions = if self.st.cfg.home.sessions { self.st.agent_sessions.sessions.iter().filter(|s| self.st.activity_provider.is_none_or(|p| s.provider == p)).count() } else { 0 };
                 let published = if self.st.cfg.home.activity && self.st.activity_provider.is_none() { self.st.activity.visible(crate::views::bar::utc(&self.st)).len() } else { 0 };
-                let last = (sessions + published).saturating_sub(1) / capacity.max(1);
+                let last = published.saturating_sub(1) / capacity.max(1);
                 let page = self.st.activity_page.min(last);
                 self.st.activity_page = if delta < 0 { page.saturating_sub(1) } else { page.saturating_add(1).min(last) };
                 self.dirty |= topic::ACTIVITY;
             }
-            Act::ActivityProvider(provider) => {
-                self.st.activity_provider = provider;
-                self.st.activity_page = 0;
-                self.dirty |= topic::ACTIVITY;
-            }
+
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
                 wins::close(h);
@@ -700,7 +865,7 @@ impl App {
             apps::launch(&id, admin);
         });
     }
-    fn timer(&mut self, secs: i64, focus: bool) {
+    pub(crate) fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
@@ -738,12 +903,12 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
-    fn todos_changed(&mut self) {
+    pub(crate) fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    fn events_changed(&mut self) {
+    pub(crate) fn events_changed(&mut self) {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;
@@ -757,7 +922,9 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::AgentCommand => self.send_agent_command(None),
+            Field::AgentCommand => self.ask_anton(),
+            Field::SessionSearch => self.set_field(None),
+            Field::ZuzaCode | Field::ZuzaTenant | Field::ZuzaProject | Field::ZuzaWorkspace => self.set_field(None),
             Field::IdeaTitle => self.create_idea(smooth_core::council::Kind::Idea),
             Field::TeamTitle => self.create_team_task(),
             Field::CouncilReason => self.set_field(None),
@@ -836,7 +1003,8 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::BarRadius | Field::BarWidth | Field::CodexCli | Field::WakeWord => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::BarRadius | Field::BarWidth | Field::CodexCli | Field::WakeWord
+            | Field::WhisperCli | Field::WhisperModel | Field::SpecialistRoot => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -847,6 +1015,16 @@ impl App {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
             Field::CodexCli => self.set(|c| c.ai.codex_cli = t.trim_matches('"').to_owned()),
+            Field::SpecialistRoot => self.set(|c| c.ai.specialist_root = t.trim_matches('"').to_owned()),
+            Field::WhisperCli | Field::WhisperModel => self.set(|c| {
+                let path = t.trim_matches('"').to_owned();
+                let field = if f == Field::WhisperCli { &mut c.ai.whisper_cli } else { &mut c.ai.whisper_model };
+                if *field != path {
+                    *field = path;
+                    c.ai.voice = false;
+                    c.ai.push_to_talk = false;
+                }
+            }),
             Field::WakeWord => self.set(|c| c.ai.wake_word = smooth_core::sessions::clean_text(&t, 40)),
             Field::Github => {
                 // A pasted address of the profile is fine too.

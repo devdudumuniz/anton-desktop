@@ -102,7 +102,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_top(12.0);
             ui.card(r);
             r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
+            ui.text(&if st.stats.cpu_valid { percent(st.stats.cpu) } else { "—".into() }, r.cut_left(86.0), 26.0, 600, c.text);
             let mut h: Vec<f32> = st.cpu.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
@@ -128,7 +128,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.card(r);
                 ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
-                ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+                ui.text(&if st.stats.network_valid { speed(v) } else { "—".into() }, rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
         }
         Island::Disk => {
@@ -140,7 +140,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 let mut q = r.inset(14.0, 11.0);
                 let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
                 let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(180.0), 12.0, 400, c.dim);
+                let load = if d.busy_valid { percent(d.busy) } else { "—".into() };
+                ui.right(&format!("{} · {}", tr("{} active").replace("{}", &load), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(180.0), 12.0, 400, c.dim);
                 ui.text(&name, t, 13.0, 600, c.text);
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
@@ -211,7 +212,11 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
         ui.text(tr("Waiting for a sample"), a, 11.0, 400, c.faint);
         return;
     }
-    let mut rows: Vec<_> = st.top.iter().collect();
+    let mut rows: Vec<_> = st.top.iter().filter(|p| if memory { p.memory.is_some() } else { p.cpu_valid }).collect();
+    if rows.is_empty() {
+        ui.text(tr("Waiting for a sample"), a, 11.0, 400, c.faint);
+        return;
+    }
     rows.sort_by(|a, b| {
         if memory {
             b.memory.cmp(&a.memory).then_with(|| b.cpu.total_cmp(&a.cpu)).then_with(|| a.exe.cmp(&b.exe))
@@ -224,7 +229,10 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(if compact { 24.0 } else { 26.0 }).center(24.0, 24.0));
         r.cut_left(if compact { 6.0 } else { 10.0 });
         // Reserve the value first. DirectWrite trims only the name, never painting it over a value.
-        let value = if memory { bytes(p.memory) } else { share(p.cpu) };
+        let value = if memory {
+            let value = p.memory.map(bytes).unwrap_or_else(|| "—".into());
+            if p.measured_count < p.process_count { format!("≥ {value}") } else { value }
+        } else { share(p.cpu) };
         let value_size = if compact { 11.5 } else { 12.5 };
         let value_width = (if compact { (ui.p.measure(&value, value_size, 600) + 4.0).max(54.0) } else { 74.0 }).min(r.w.max(0.0));
         ui.right(&value, r.cut_right(value_width), value_size, 600, c.text);
@@ -588,6 +596,9 @@ mod tests {
 
     fn example() -> State {
         let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        // Exercise owner matching with preview controls explicitly enabled in this fixture.
+        assert!(!st.cfg.home.media, "media controls must start disabled");
+        st.cfg.home.media = true;
         st.owner.insert(1, "Player".into());
         st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {

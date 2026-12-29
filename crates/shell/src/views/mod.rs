@@ -1,5 +1,6 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+mod chat;
 pub mod clips;
 pub mod home;
 pub mod menu;
@@ -86,7 +87,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | STATS | ACTIVITY,
+        What::Home => MEDIA | TIMER | NOTES | ICONS | APPS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | STATS | ACTIVITY,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -99,6 +100,7 @@ pub fn topics(w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        What::Settings(Page::Ai) => VIEW | EDIT | ICONS | UPDATE | ACTIVITY,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -144,7 +146,8 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
-        What::Home => ("home".into(), format!("{:?}", st.home_tab)),
+        What::Home => ("home".into(), format!("{:?}-{}-{}-{}-{}-{:?}-{}", st.home_tab, st.dialog.open, st.dialog.index,
+            st.dialog.revision, st.chat.team, st.chat.menu, st.chat.wide)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),

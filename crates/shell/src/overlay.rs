@@ -716,6 +716,12 @@ impl Overlay {
             s.page.levels(v, time);
         }
     }
+    pub fn orb_level(&mut self, mode: u8, level: u8) {
+        if !self.side.shows(Island::Pill) { return; }
+        if let Some((_, surface)) = self.bar.iter_mut().find(|(i, _)| *i == Island::Pill) {
+            surface.page.orb_level(mode, level);
+        }
+    }
     pub fn has_wave(&self) -> bool {
         self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
     }

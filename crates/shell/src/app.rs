@@ -37,8 +37,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
     Minute,
+    VerifyApp,
+    VerifyControl,
     Second,
     Stats,
+    DesktopWidgets,
     /// Read only the explicit local activity feed, while Home is visible.
     Activity,
     /// Something the pill shows has run out.
@@ -156,6 +159,7 @@ pub struct Run {
 }
 
 pub struct App {
+    desktop: crate::desktop::Desktop,
     pub gfx: Rc<Gfx>,
     pub st: State,
     pub motion: Motion,
@@ -164,6 +168,16 @@ pub struct App {
     pub voice: Option<os::voice::Listener>,
     pub voice_generation: u64,
     pub voice_restart: bool,
+    pub ptt_held: bool,
+    pub ptt_finishing: Option<u64>,
+    pub speaker: Option<os::speech::Speaker>,
+    pub speech_generation: u64,
+    pub query_generation: u64,
+    pub watching: Option<(String, Option<String>, u64)>,
+    pub watch_cursor: usize,
+    pub echo_until: Option<Instant>,
+    pub follow_until: Option<Instant>,
+    pub next_speech: Option<String>,
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
@@ -265,6 +279,7 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
+        st.reminders = crate::personal::load_reminders();
         if st.cfg.feeds.clipboard {
             st.stash = store::load(&file("stash.json"));
         }
@@ -286,6 +301,7 @@ impl App {
             loader: Loader::new(&link),
         };
         let mut a = App {
+            desktop: Default::default(),
             gfx,
             st,
             motion: Motion::default(),
@@ -294,6 +310,16 @@ impl App {
             voice: None,
             voice_generation: 0,
             voice_restart: false,
+            ptt_held: false,
+            ptt_finishing: None,
+            speaker: None,
+            speech_generation: 0,
+            query_generation: 0,
+            watching: None,
+            watch_cursor: 0,
+            echo_until: None,
+            follow_until: None,
+            next_speech: None,
             rx,
             host,
             to,
@@ -357,6 +383,7 @@ impl App {
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
+        a.after(Tick::DesktopWidgets, 200);
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -512,6 +539,7 @@ impl App {
         };
         let measured = |i: &Island| matches!(i, Island::Resources | Island::Memory | Island::Cpu | Island::Disk | Island::Network);
         let stats = home && self.st.cfg.home.resources || widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = stats || self.visible && self.st.cfg.home.desktop_resources;
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -527,7 +555,7 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
-        if home {
+        if home || self.visible && self.st.cfg.home.desktop_agents {
             if !self.waiting(Tick::Activity) {
                 self.after(Tick::Activity, 2000);
             }
@@ -571,10 +599,31 @@ impl App {
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
+                if !self.may_speak() && self.speaker.is_some() { self.stop_speaking(); }
+                self.reminder_tick();
+                self.routine_tick();
+                self.poll_watch();
+                self.poll_zuza(false);
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
+            }
+            Tick::VerifyApp => self.check_desktop_app(),
+            Tick::VerifyControl => self.check_desktop_control(),
+            Tick::DesktopWidgets => {
+                let event = self.desktop.update(&self.st, self.visible);
+                if event.open { self.open(What::Home, None, None); }
+                if event.closed.iter().any(|v| *v) {
+                    self.set(|c| {
+                        let h = &mut c.home;
+                        if event.closed[0] { h.desktop_resources = false; }
+                        if event.closed[1] { h.desktop_agents = false; }
+                        if event.closed[2] { h.desktop_news = false; }
+                        if event.closed[3] { h.desktop_bids = false; }
+                    });
+                }
+                if crate::desktop::enabled(&self.st) { self.after(Tick::DesktopWidgets, 1500); }
             }
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
@@ -590,6 +639,7 @@ impl App {
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
+                    question: None,
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     top: match widget {
@@ -603,15 +653,17 @@ impl App {
             }
             Tick::Activity => {
                 if self.panel() == Some(&What::Home) { self.refresh_council(); }
-                if self.st.cfg.ai.team_tasks && self.panel() == Some(&What::Home) {
+                let home = self.panel() == Some(&What::Home);
+                let desktop = self.visible && self.st.cfg.home.desktop_agents;
+                if self.st.cfg.ai.team_tasks && (home || desktop) {
                     jobs::team(&self.link);
                 }
-                if self.panel() == Some(&What::Home) {
+                if home || desktop {
                     if self.st.cfg.home.activity { jobs::activity(&self.link); }
                     if self.st.cfg.home.sessions { jobs::sessions(&self.link); }
                     // A feed can expire without its file changing.
                     self.dirty |= topic::ACTIVITY;
-                    self.after(Tick::Activity, 5000);
+                    self.after(Tick::Activity, if home { 5000 } else { 15000 });
                 }
             }
             Tick::Pill => {
@@ -772,6 +824,7 @@ impl App {
                     return;
                 }
                 self.active = on;
+                if !on { self.cancel_talk(); }
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
                     return;
@@ -829,6 +882,18 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                if !on {
+                    self.st.chat.picking = None;
+                    self.st.voice_preview.clear();
+                    self.detach_zuza();
+                    if self.st.cfg.ai.private_conversation { self.clear_dialog(); }
+                    self.follow_until = None;
+                    self.ptt_held = false;
+                    self.ptt_finishing = None;
+                    self.st.dialog.dismiss();
+                    self.stop_speaking();
+                }
+                if self.voice.is_some() || self.st.cfg.ai.voice { self.sync_voice(); }
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => {
@@ -961,6 +1026,13 @@ impl App {
         self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
     }
 
+    pub fn wants_voice(&self) -> bool {
+        self.visible && (self.st.cfg.ai.voice || (self.st.cfg.ai.push_to_talk && self.ptt_held))
+    }
+    pub fn can_show_summary(&self) -> bool { self.visible && !self.game && !self.run.trial }
+    pub fn may_speak(&self) -> bool {
+        self.visible && self.st.cfg.ai.read_aloud && !self.st.cfg.ai.silent_at(util::local_now())
+    }
     pub fn message(&mut self, m: Msg) {
         let st = &mut self.st;
         match m {
@@ -1048,9 +1120,13 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top) => {
-                st.cpu.push_back(s.cpu);
-                st.traffic.push_back((s.down as f32, s.up as f32));
+            Msg::ChatPath(id, selected) => self.chat_path(id, selected),
+            Msg::Stats(reading, question) => {
+                let os::stats::Reading { stats: s, processes: top, health } = *reading;
+                st.health_history.push(&health);
+                let alert = st.pressure.observe(&health, st.cfg.alerts.cpu_pressure, st.cfg.alerts.memory_pressure);
+                if s.cpu_valid { st.cpu.push_back(s.cpu); }
+                if s.network_valid { st.traffic.push_back((s.down as f32, s.up as f32)); }
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
                 }
@@ -1064,6 +1140,10 @@ impl App {
                     st.top.clear();
                 }
                 self.dirty |= topic::STATS;
+                if let Some(text) = alert.filter(|_| health.fresh(util::now()) && self.can_show_summary() && !self.quiet() && !self.st.cfg.ai.silent_at(util::local_now())) {
+                    self.say("Uso do computador", &text);
+                }
+                if let Some(id) = question { self.health_result(id, health); }
             }
             Msg::Activity(feed) => {
                 if st.cfg.home.activity {
@@ -1103,13 +1183,40 @@ impl App {
             Msg::Council(generation, result) => {
                 if generation != st.council_generation { return; }
                 match result {
-                    Ok(board) => { st.council = board; }
-                    Err(error) => st.council_error = error,
+                    Ok(board) => {
+                        let selected = st.council_selected.as_deref();
+                        if st.council.proposals.iter().find(|p| Some(p.id.as_str()) == selected)
+                            != board.proposals.iter().find(|p| Some(p.id.as_str()) == selected)
+                        {
+                            st.drafts.insert(Field::CouncilReason, TextBox::default());
+                            st.council_review_page = 0;
+                            self.dirty |= topic::EDIT;
+                        }
+                        st.council = board;
+                        st.council_read_error.clear();
+                    }
+                    Err(error) => st.council_read_error = error,
                 }
                 self.dirty |= topic::ACTIVITY;
             }
             Msg::AgentDelivery(provider, id, result) => {
+                if !st.command_pending { return; }
                 st.command_pending = false;
+                let received = matches!(&result, os::agent_control::Delivery::Delivered { .. });
+                let uncertain = matches!(&result, os::agent_control::Delivery::Uncertain(_));
+                let release = provider == smooth_core::sessions::Provider::Codex && !uncertain
+                    && st.cfg.ai.unconfirmed_sessions.contains(&id);
+                if release {
+                    st.cfg.ai.unconfirmed_sessions.retain(|s| s != &id);
+                    self.unsaved.config = true;
+                }
+                if st.dialog.discard_delivery || !st.cfg.home.sessions || !st.cfg.ai.execution {
+                    st.council_request = None;
+                    st.dialog.discard_delivery = false;
+                    self.dirty |= topic::ACTIVITY;
+                    if release { self.save(); }
+                    return;
+                }
                 if let Some((proposal, expected_provider, expected_id)) = st.council_request.take() {
                     if provider == expected_provider && id == expected_id && matches!(&result, os::agent_control::Delivery::Delivered { .. }) {
                         match os::council::request_review(&proposal) {
@@ -1119,39 +1226,147 @@ impl App {
                     }
                 }
                 st.voice_orb_mode = if matches!(&result, os::agent_control::Delivery::Delivered { .. }) { if st.voice_listening { 1 } else { 0 } } else { 6 };
+                let turn = match &result {
+                    os::agent_control::Delivery::Delivered { turn_id, .. } => Some(turn_id.clone()),
+                    _ => None,
+                };
                 st.command_status = match result {
-                    os::agent_control::Delivery::Delivered { steered, .. } => if steered { "Instrução entregue ao turno em andamento" } else { "Instrução entregue à sessão" }.into(),
+                    os::agent_control::Delivery::Delivered { steered, turn_id } => {
+                        let action = if steered { "Orientação recebida" } else { "Instrução recebida" };
+                        format!("{action} no turno {turn_id}. Resultado ainda não verificado.")
+                    }
                     os::agent_control::Delivery::Unsupported(reason) => reason.into(),
-                    os::agent_control::Delivery::Failed(error) => format!("Não enviado: {error}"),
+                    os::agent_control::Delivery::Uncertain(error) => format!("Entrega incerta. Confira o agente antes de repetir. {error}"),
+                    os::agent_control::Delivery::Failed(error) => format!("Envio impedido. {error}"),
                 };
                 st.command_status = format!("{} · {} · {}", provider.name(), id.get(..8).unwrap_or(&id), st.command_status);
+                if std::mem::take(&mut st.dialog.urgent) {
+                    st.command_status.push_str(" Aplicação da orientação a tempo ainda não comprovada.");
+                }
+                if std::mem::take(&mut st.dialog.mission_sending) {
+                    st.dialog.mission_status = format!("{} Revisão não iniciada.", st.command_status);
+                    if !received && !uncertain {
+                        st.dialog.tracking.pop_front();
+                    } else if let Some(track) = st.dialog.tracking.front_mut().filter(|t| t.thread == id) {
+                        let key = track.delivery.correlation().to_string();
+                        track.status = st.dialog.mission_status.clone();
+                        if let Some(turn) = turn {
+                            if track.delivery.acknowledge(&key).is_ok() {
+                                track.turn = Some(turn.clone());
+                                if !st.cfg.ai.watches.iter().any(|w| w.thread == id && w.turn == turn) {
+                                    st.cfg.ai.watches.push(smooth_core::assistant::Watch { thread: id.clone(), turn, requested: util::now() });
+                                    self.unsaved.config = true;
+                                }
+                            }
+                        } else {
+                            let _ = track.delivery.mark_uncertain(&key);
+                        }
+                    }
+                }
+                let reply = smooth_core::assistant::Reply::new(st.command_status.clone())
+                    .line(format!("Conversa {id}. Confira o estado no agente antes de repetir a instrução."));
+                st.dialog.receive(reply);
+                self.dirty |= topic::ACTIVITY;
+                if release { self.save(); }
+            }
+            Msg::Speech(generation, event) => {
+                if generation != self.speech_generation { return; }
+                use os::speech::SpeechEvent;
+                match event {
+                    SpeechEvent::Started => { st.speaking = true; st.output_level = 0; }
+                    SpeechEvent::Level(value) => {
+                        if !st.speaking || self.motion.reduced { return; }
+                        st.output_level = value;
+                        for screen in &mut self.screens { screen.orb_level(5, value); }
+                        return;
+                    }
+                    SpeechEvent::Error(error) => {
+                        self.next_speech = None;
+                        st.speech_error = error;
+                        st.speaking = false;
+                        st.output_level = 0;
+                    }
+                    SpeechEvent::Stopped => {
+                        st.speaking = false;
+                        st.output_level = 0;
+                        self.speaker.take();
+                        self.echo_until = Some(Instant::now() + Duration::from_millis(700));
+                        if let Some(next) = self.next_speech.take() { self.read_reply(next); }
+                        // Drop late recognition results recorded during playback.
+                        if self.speaker.is_none() && self.voice.is_some() && self.wants_voice() {
+                            self.sync_voice();
+                        }
+                    }
+                }
                 self.dirty |= topic::ACTIVITY;
             }
+            Msg::ComputerResult(id, status, launch) => self.computer_result(id, status, launch),
+            Msg::Watch(thread, turn, generation, result) => self.observed_turn(thread, turn, generation, result),
+            Msg::Zuza(generation, event) => self.zuza_event(generation, event),
+            Msg::Specialists(id, root, result) => self.specialists_result(id, root, result),
+            Msg::FileChoice(id, source, path) => self.document_chosen(id, source, path),
+            Msg::FileReply(id, source, reply) => self.document_result(id, source, reply),
+            Msg::InterruptReview(nonce, result) => self.interrupt_review(nonce, result),
+            Msg::Interrupted(thread, turn, outcome) => self.interrupt_result(thread, turn, outcome),
+            Msg::RoutineSummary(routine, board) => {
+                self.receive_summary(routine, board);
+            }
+            Msg::LocalSources(id, board, catalog, activity) => self.local_sources(id, board, catalog, activity),
             Msg::Voice(generation, event) => {
                 if generation != self.voice_generation { return; }
                 if self.voice_restart && !matches!(&event, os::voice::VoiceEvent::Stopped) { return; }
-                if !st.cfg.ai.voice && !matches!(&event, os::voice::VoiceEvent::Stopped) { return; }
+                let final_ptt = self.visible && st.cfg.ai.push_to_talk && self.ptt_finishing == Some(generation)
+                    && matches!(&event, os::voice::VoiceEvent::Transcript(_) | os::voice::VoiceEvent::Processing | os::voice::VoiceEvent::Released | os::voice::VoiceEvent::Error(_));
+                if (!self.visible || !(st.cfg.ai.voice || self.ptt_held)) && !final_ptt && !matches!(&event, os::voice::VoiceEvent::Stopped) { return; }
+                if !matches!(&event, os::voice::VoiceEvent::Level(_) | os::voice::VoiceEvent::Partial(_)) {
+                    st.voice_preview.clear();
+                }
                 match event {
-                    os::voice::VoiceEvent::Listening => { st.voice_listening = true; st.voice_orb_mode = 1; st.voice_status = format!("Ouvindo · diga {}", st.cfg.ai.wake_word); }
+                    os::voice::VoiceEvent::Partial(text) => {
+                        if st.cfg.ai.voice_preview && st.voice_listening && !st.speaking && self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) {
+                            st.voice_preview = text;
+                        } else {
+                            st.voice_preview.clear();
+                        }
+                    }
+                    os::voice::VoiceEvent::Level(value) => {
+                        if !st.voice_listening || self.motion.reduced { return; }
+                        st.input_level = value;
+                        if !st.speaking {
+                            for screen in &mut self.screens { screen.orb_level(1, value); }
+                        }
+                        return;
+                    }
+                    os::voice::VoiceEvent::Released => {
+                        st.voice_listening = false;
+                        st.input_level = 0;
+                        st.voice_status = "Microfone desligado · finalizando o ditado".into();
+                    }
+                    os::voice::VoiceEvent::Processing => {
+                        st.voice_orb_mode = 2;
+                        st.voice_status = if st.voice_listening { "Ouvindo · interpretando localmente" } else { "Microfone desligado · interpretando localmente" }.into();
+                    }
+                    os::voice::VoiceEvent::Listening => {
+                        st.voice_listening = true;
+                        st.voice_orb_mode = 1;
+                        st.voice_status = if self.ptt_held || st.cfg.ai.wake_word.is_empty() { "Ouvindo · ditado local".into() }
+                            else { format!("Ouvindo · diga {}", st.cfg.ai.wake_word) };
+                    }
                     os::voice::VoiceEvent::Stopped => {
+                        self.ptt_finishing = None;
                         st.voice_listening = false;
                         if st.voice_orb_mode != 6 { st.voice_orb_mode = 0; }
-                        if st.voice_status.starts_with("Ouvindo") || st.voice_status.starts_with("Iniciando") || st.voice_status == "Fala reconhecida" {
+                        if st.voice_status.starts_with("Ouvindo") || st.voice_status.starts_with("Iniciando") || st.voice_status.starts_with("Microfone desligado ·") || st.voice_status == "Fala reconhecida" || st.voice_status == "Finalizando ditado…" {
                             st.voice_status = "Microfone desligado".into();
                         }
                         self.voice.take();
-                        let restart = self.voice_restart && self.st.cfg.ai.voice;
+                        let restart = self.voice_restart && self.wants_voice();
                         self.voice_restart = false;
                         if restart { self.sync_voice(); }
                     }
                     os::voice::VoiceEvent::Error(error) => { st.voice_listening = false; st.voice_orb_mode = 6; st.voice_status = error; }
                     os::voice::VoiceEvent::Transcript(text) => {
-                        let mut draft = TextBox::default();
-                        draft.insert(&text);
-                        st.drafts.insert(Field::AgentCommand, draft);
-                        st.voice_status = "Fala reconhecida".into();
-                        st.voice_orb_mode = 2;
-                        if st.cfg.ai.voice_send { self.send_agent_command(None); }
+                        self.transcript(text);
                     }
                 }
                 self.dirty |= topic::ACTIVITY | topic::EDIT;
@@ -1234,6 +1449,7 @@ impl App {
             Msg::Weather(w) => match w {
                 Some(w) => {
                     st.weather = Some(w);
+                    st.weather_received = Some(Instant::now());
                     self.dirty |= topic::WEATHER;
                 }
                 // Perhaps there is no network yet.
@@ -1798,6 +2014,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh && matches!(self.panel(), Some(What::Settings(Page::Ai))) {
+            self.st.drafts.remove(&Field::ZuzaCode);
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1892,7 +2111,8 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::CodexCli, &c.ai.codex_cli), (Field::WakeWord, &c.ai.wake_word)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::CodexCli, &c.ai.codex_cli), (Field::WakeWord, &c.ai.wake_word),
+                    (Field::SpecialistRoot, &c.ai.specialist_root), (Field::WhisperCli, &c.ai.whisper_cli), (Field::WhisperModel, &c.ai.whisper_model)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.sync_bar_fields();
@@ -1904,6 +2124,11 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.st.voice_preview.clear();
+        self.st.chat.menu = None;
+        self.cancel_talk();
+        if self.st.dialog.confirm.is_some() || self.st.dialog.zuza_review.is_some()
+            || self.st.dialog.interrupt.is_some() || self.st.dialog.check_receipt.is_some() { self.st.dialog.dismiss(); }
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
@@ -1944,6 +2169,7 @@ impl App {
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;
         self.st.drafts.remove(&Field::WifiPassword);
+        self.st.drafts.remove(&Field::ZuzaCode);
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
@@ -2279,6 +2505,7 @@ impl App {
 
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
+        self.later(Tick::DesktopWidgets, 0);
         let was = self.st.cfg.clone();
         f(&mut self.st.cfg);
         self.st.cfg.repair();
@@ -2340,13 +2567,20 @@ impl App {
         }
         if !now.home.sessions {
             self.st.agent_sessions = Default::default();
+            self.st.agent_target = None;
             self.st.activity_provider = None;
             self.st.activity_page = 0;
+            self.st.chat.search = false;
+            self.st.chat.page = 0;
+            self.st.chat.filter = crate::chat::Filter::All;
+            self.st.drafts.remove(&Field::SessionSearch);
+            if was.home.sessions { self.st.dialog.dismiss(); }
         } else if !was.home.sessions && self.panel() == Some(&What::Home) {
             self.later(Tick::Activity, 0);
         }
         if was.weather.town != now.weather.town {
             self.st.weather = None;
+            self.st.weather_received = None;
             self.st.towns.clear();
             self.later(Tick::Weather, 0);
         }
@@ -2365,10 +2599,40 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if was.ai.voice != now.ai.voice || was.ai.wake_word != now.ai.wake_word {
+        if was.ai.execution && !now.ai.execution || was.ai.private_conversation != now.ai.private_conversation {
+            self.detach_zuza();
+        }
+        if was.ai.private_conversation != now.ai.private_conversation || was.ai.codex_cli != now.ai.codex_cli
+            || (was.home.sessions && !now.home.sessions) || (was.ai.team_tasks && !now.ai.team_tasks)
+            || (was.home.activity && !now.home.activity) || (was.ai.execution && !now.ai.execution) {
+            self.clear_dialog();
+        }
+        if !now.home.sessions || !now.ai.execution || was.ai.codex_cli != now.ai.codex_cli {
+            self.watching = None;
+            self.st.cfg.ai.watches.clear();
+        }
+        if (was.ai.read_aloud && !now.ai.read_aloud) || was.ai.quiet_nights != now.ai.quiet_nights
+            || was.ai.quiet_start != now.ai.quiet_start || was.ai.quiet_end != now.ai.quiet_end {
+            self.stop_speaking();
+        }
+        if was.ai.voice != now.ai.voice || was.ai.wake_word != now.ai.wake_word || was.ai.continuous != now.ai.continuous
+            || was.ai.voice_preview != now.ai.voice_preview
+            || was.ai.whisper != now.ai.whisper || was.ai.whisper_cli != now.ai.whisper_cli || was.ai.whisper_model != now.ai.whisper_model
+            || ((self.ptt_held || self.ptt_finishing.is_some()) && !now.ai.push_to_talk) {
+            self.follow_until = None;
+            self.ptt_held = false;
+            self.ptt_finishing = None;
             self.sync_voice();
         }
+        if was.search.files && !now.search.files {
+            self.st.dialog.file_query = None;
+        }
         if was.ai.team_tasks != now.ai.team_tasks {
+            if !now.ai.team_tasks {
+                if self.st.zuza.reading_tasks { self.detach_zuza(); }
+                self.st.zuza.clear_tasks();
+                self.st.drafts.remove(&Field::ZuzaWorkspace);
+            }
             if now.ai.team_tasks { jobs::team(&self.link); } else { self.st.team = Default::default(); self.st.team_task = None; }
         }
         if now.general.updates && !was.general.updates {
@@ -2428,6 +2692,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.desktop = Default::default();
         self.screen_time();
         self.save();
         audio::stop_listening();

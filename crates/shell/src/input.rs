@@ -74,6 +74,7 @@ impl App {
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
             Ev::Key(k) => self.key_down(k),
+            Ev::TalkKey(held) => self.talk_key(held),
             Ev::Char(c) => self.typed(c),
             Ev::Ime(ime) => self.ime(ime),
             _ => {}
@@ -169,7 +170,7 @@ impl App {
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
-                self.place_caret(n, slot, f, x, true);
+                self.place_caret(n, slot, f, (x, y), true);
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::Island(i) => {
@@ -418,7 +419,7 @@ impl App {
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                self.place_caret(n, slot, *f, (x, y), win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
             }
             _ => {
@@ -694,6 +695,9 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Home if self.st.chat.menu.is_some() => None,
+            What::Home if self.st.chat.search && !self.st.chat.team && !self.st.dialog.open => Some(Field::SessionSearch),
+            What::Home if !self.st.chat.team || self.st.dialog.open => Some(Field::AgentCommand),
             What::Home => Some(match self.st.home_tab {
                 HomeTab::Ideas => Field::IdeaTitle,
                 HomeTab::Council => Field::CouncilReason,
@@ -730,15 +734,20 @@ impl App {
         self.sync_bar_fields();
         self.dirty |= topic::EDIT;
     }
-    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, x: f32, select: bool) {
+    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, (x, y): (f32, f32), select: bool) {
         if self.composing() {
             self.cancel_ime();
         }
-        let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
+        let Some((area, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.offset(s.rect.x, s.rect.y), q))) else { return };
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
-        let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
-        t.place(sh.char_at(&shown, size, 400, x - left), select);
+        let shown = if matches!(f, Field::WifiPassword | Field::ZuzaCode) { "•".repeat(t.len()) } else { t.text.clone() };
+        let index = if f == Field::AgentCommand {
+            crate::chat::message_hit(&sh, t, area, size, x, y)
+        } else {
+            sh.char_at(&shown, size, 400, x - area.x)
+        };
+        t.place(index, select);
         self.dirty |= topic::EDIT;
     }
     /// Typing into a field; `true` when it changed the text.
@@ -757,7 +766,7 @@ impl App {
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
                 // A password is never copied out.
-                if !s.is_empty() && f != Field::WifiPassword {
+                if !s.is_empty() && !matches!(f, Field::WifiPassword | Field::ZuzaCode) {
                     clipboard::write(host, &clipboard::Clip::Text(s));
                     if k == VK_X {
                         t.insert("");
@@ -766,7 +775,7 @@ impl App {
             }
             VK_V if ctrl => {
                 if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
-                    t.insert(&s);
+                    if f == Field::AgentCommand { t.insert_message(&s); } else { t.insert(&s); }
                 }
             }
             _ => return false,
@@ -818,12 +827,28 @@ impl App {
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
         self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
+        if f == Field::AgentCommand && c == '#' {
+            self.st.chat.menu = Some(crate::chat::Menu::Context);
+            self.dirty |= topic::VIEW;
+        } else if f == Field::AgentCommand && self.st.chat.menu == Some(crate::chat::Menu::Context) {
+            self.st.chat.menu = None;
+            self.dirty |= topic::VIEW;
+        }
         self.dirty |= topic::EDIT;
         self.edited(f);
     }
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
+        if f == Field::AgentCommand { self.st.chat.picking = None; }
         match f {
+            Field::SessionSearch => {
+                self.st.chat.page = 0;
+                self.dirty |= topic::ACTIVITY;
+            }
+            Field::AgentCommand if self.st.dialog.confirm.is_some() || self.st.dialog.zuza_review.is_some() || self.st.dialog.interrupt.is_some() || self.st.dialog.check_receipt.is_some() || !self.st.dialog.choices.is_empty() => {
+                self.st.dialog.dismiss();
+                self.dirty |= topic::ACTIVITY | topic::VIEW;
+            }
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
@@ -857,6 +882,11 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if self.panel() == Some(&What::Home) && self.chat_escape() => return,
+            VK_RETURN if self.st.chat.menu.is_some() && self.focus.is_none() && self.panel() == Some(&What::Home) => {
+                self.key_used = true;
+                return self.step(1);
+            }
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
@@ -864,7 +894,7 @@ impl App {
                         self.dirty |= topic::EDIT;
                         self.edited(f);
                     }
-                    Some(Field::WifiPassword) => {
+                    Some(Field::WifiPassword | Field::ZuzaCode) => {
                         self.set_field(None);
                         self.forget_password();
                         self.dirty |= topic::VIEW;
@@ -875,6 +905,15 @@ impl App {
             }
             _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
+            VK_UP | VK_DOWN if !menu && self.focus.is_none() && self.st.field == Some(Field::AgentCommand) => {
+                let Some((n, slot)) = self.front() else { return };
+                let Some((area, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(Field::AgentCommand)) else { return };
+                if let Some(t) = self.st.drafts.get_mut(&Field::AgentCommand) {
+                    crate::chat::move_row(&self.gfx.shared, t, area, size, k == VK_DOWN, shift);
+                    self.dirty |= topic::EDIT;
+                }
+                return;
+            }
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len().min(crate::views::start::ROWS);
@@ -882,6 +921,13 @@ impl App {
                     self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
                     self.dirty |= topic::SEARCH;
                 }
+                return;
+            }
+            VK_RETURN if !menu && shift && self.focus.is_none() && self.st.field == Some(Field::AgentCommand) => {
+                self.st.drafts.entry(Field::AgentCommand).or_default().insert_message("\n");
+                self.key_used = true;
+                self.edited(Field::AgentCommand);
+                self.dirty |= topic::EDIT;
                 return;
             }
             VK_RETURN if self.focus.is_none() => {
@@ -901,9 +947,9 @@ impl App {
             }
             VK_RETURN | VK_SPACE if self.focus.is_some() => {
                 self.key_used = true;
-                return self.press_focus(false);
+                return self.press_focus(false, k == VK_RETURN);
             }
-            VK_APPS | VK_F10 if (k == VK_APPS || shift) && !menu => return self.press_focus(true),
+            VK_APPS | VK_F10 if (k == VK_APPS || shift) && !menu => return self.press_focus(true, false),
             _ => {}
         }
         if let (Some(f), None) = (self.st.field, self.focus) {
@@ -1012,12 +1058,14 @@ impl App {
         }
         crate::uia::focused(self);
     }
-    fn press_focus(&mut self, menu: bool) {
+    fn press_focus(&mut self, menu: bool, enter: bool) {
         let Some((w, slot, p)) = self.focus else { return };
         let Some(n) = self.index(w) else { return };
         let Some((s, r)) = self.screens[n].spot(slot, p).map(|(s, r)| (s.clone(), r)) else { return };
         // Shift+F10 opens the normal menu, never the Shift+right click action (End task).
         let act = if menu { s.alt } else { s.act };
+        if (matches!(act, Act::AgentConfirm | Act::AgentReceiptChecked(_) | Act::InterruptTurn(_))
+            || matches!(&act, Act::Zuza(action) if action.sensitive())) && (enter || self.focus_name != s.label) { return; }
         let (x, y) = if matches!(act, Act::Tray(_) | Act::TrayMenu(_)) { r.center_point() } else { (r.x, r.bottom()) };
         self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y });
     }
@@ -1332,7 +1380,17 @@ impl App {
                 self.dirty |= topic::EDIT;
                 self.edited(*f);
             }
-            _ => self.act(s.act, At { monitor: self.screens[n].m.id, slot, from: r, x: r.x, y: r.bottom() }),
+            (Ask::Press, _) => {
+                let decision = matches!(&s.act, Act::AgentConfirm | Act::AgentReceiptChecked(_) | Act::InterruptTurn(_))
+                    || matches!(&s.act, Act::Zuza(action) if action.sensitive());
+                if decision && (self.focus != Some((h, slot, place)) || self.focus_name != s.label) {
+                    self.focus_on(n, slot, place);
+                    return;
+                }
+                self.act(s.act, At { monitor: self.screens[n].m.id, slot, from: r, x: r.x, y: r.bottom() });
+            }
+            // A delayed edit or range event may refer to a slot now used by a button.
+            (Ask::Text(_) | Ask::Value(_), _) => {}
         }
     }
 

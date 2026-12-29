@@ -34,15 +34,27 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(Box<os::stats::Reading>, Option<u64>),
+    ChatPath(u64, Option<String>),
     /// Activity explicitly published to our own data folder, never discovered in other apps.
     Activity(smooth_core::activity::Feed),
     SessionCatalog(smooth_core::sessions::Catalog),
     Team(smooth_core::team::Board),
+    RoutineSummary(smooth_core::routines::Routine, smooth_core::team::Board),
+    LocalSources(u64, smooth_core::team::Board, smooth_core::sessions::Catalog, smooth_core::activity::Feed),
+    ComputerResult(u64, Vec<String>, Option<(String, String)>),
+    Watch(String, Option<String>, u64, Result<os::agent_control::TurnObservation, String>),
+    Zuza(u64, crate::zuza::Event),
+    Specialists(u64, String, Result<Vec<String>, String>),
+    FileChoice(u64, crate::documents::Source, Option<String>),
+    FileReply(u64, crate::documents::Source, smooth_core::assistant::Reply),
+    InterruptReview(u64, Result<os::agent_control::TurnObservation, String>),
+    Interrupted(String, String, os::agent_control::InterruptOutcome),
     TeamExport(Result<std::path::PathBuf, String>),
     Council(u64, Result<smooth_core::council::Board, String>),
     AgentDelivery(smooth_core::sessions::Provider, String, smooth_platform::agent_control::Delivery),
     Voice(u64, smooth_platform::voice::VoiceEvent),
+    Speech(u64, smooth_platform::speech::SpeechEvent),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -211,6 +223,7 @@ pub enum StatsTop {
 
 #[derive(Clone, Copy)]
 pub struct StatsAsk {
+    pub question: Option<u64>,
     pub disks: bool,
     pub disk_activity: bool,
     pub top: Option<StatsTop>,
@@ -219,35 +232,36 @@ pub struct StatsAsk {
 /// Retain both leaders from one per-process sample. Sampling twice would replace the CPU baseline
 /// before the second ranking. The sampler has already grouped instances by executable path.
 fn both_top(all: Vec<os::stats::Process>, count: usize) -> Vec<os::stats::Process> {
-    let mut cpu: Vec<_> = (0..all.len()).collect();
+    let mut cpu: Vec<_> = (0..all.len()).filter(|&i| all[i].cpu_valid).collect();
     cpu.sort_by(|&a, &b| all[b].cpu.total_cmp(&all[a].cpu).then_with(|| all[b].memory.cmp(&all[a].memory)).then_with(|| all[a].exe.cmp(&all[b].exe)));
-    let mut memory = cpu.clone();
+    let mut memory: Vec<_> = (0..all.len()).filter(|&i| all[i].memory.is_some()).collect();
     memory.sort_by(|&a, &b| all[b].memory.cmp(&all[a].memory).then_with(|| all[b].cpu.total_cmp(&all[a].cpu)).then_with(|| all[a].exe.cmp(&all[b].exe)));
     let mut seen = std::collections::HashSet::new();
     cpu.into_iter().take(count).chain(memory.into_iter().take(count)).filter_map(|i| seen.insert(all[i].exe.to_ascii_lowercase()).then(|| all[i].clone())).collect()
 }
 
-/// Measures the computer when asked; process rankings are collected only while their widget is open.
+/// Explicit questions and the widget share one sampler. Routine ticks cannot swallow a question.
 pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
         while let Ok(mut ask) = rx.recv() {
-            while let Ok(next) = rx.try_recv() {
+            while ask.question.is_none() {
+                let Ok(next) = rx.try_recv() else { break };
                 ask = next;
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
-            let list = match ask.top {
-                Some(StatsTop::Cpu) => Some(s.top(6, false)),
-                Some(StatsTop::Memory) => Some(s.top(6, true)),
-                Some(StatsTop::Both) => Some(both_top(s.top(usize::MAX, false), 6)),
-                None => {
-                    s.clear_top();
-                    None
-                }
-            };
-            link.send(Msg::Stats(now, list));
+            let mut reading = s.read(ask.disks, ask.disk_activity, ask.top.is_some());
+            // The first per-process CPU sample establishes a baseline only. A one-shot
+            // request needs a second point even if the widget is closed. Never block the UI.
+            if ask.question.is_some() && matches!(ask.top, Some(StatsTop::Cpu))
+                && reading.processes.as_ref().is_some_and(|items| !items.is_empty() && items.iter().all(|p| !p.cpu_valid)) {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                reading = s.read(ask.disks, ask.disk_activity, true);
+            }
+            reading.processes = reading.processes.map(|all| both_top(all, 6));
+            if ask.question.is_none() { reading.health.apps = None; }
+            link.send(Msg::Stats(Box::new(reading), ask.question));
         }
     });
     tx
@@ -258,7 +272,13 @@ mod resource_ranking_tests {
     use super::*;
 
     fn process(exe: &str, cpu: f32, memory: u64) -> os::stats::Process {
-        os::stats::Process { exe: exe.into(), cpu, memory }
+        os::stats::Process { exe: exe.into(), cpu, cpu_valid: true, memory: Some(memory), ..Default::default() }
+    }
+
+    #[test]
+    fn absent_measurements_are_not_ranked_as_zero() {
+        let missing = os::stats::Process { exe: "missing.exe".into(), private_commit: Some(999), ..Default::default() };
+        assert_eq!(both_top(vec![missing, process("measured.exe", 0.0, 0)], 6).len(), 1);
     }
 
     #[test]
@@ -464,30 +484,39 @@ pub fn agents(link: &Link) {
 }
 /// A bounded, read-only local feed. No account discovery, process inference or network request.
 pub fn activity(link: &Link) {
+    let link = link.clone();
+    thread("activity", move || link.send(Msg::Activity(read_activity())));
+}
+pub fn local_sources(link: &Link, id: u64, team: bool, sessions: bool, activity: bool) {
+    let link = link.clone();
+    thread("anton-query", move || {
+        let board = if team { team_board() } else { Default::default() };
+        let catalog = if sessions { os::sessions::read() } else { Default::default() };
+        let feed = if activity { read_activity() } else { Default::default() };
+        link.send(Msg::LocalSources(id, board, catalog, feed));
+    });
+}
+fn read_activity() -> smooth_core::activity::Feed {
     use smooth_core::activity::{Feed, MAX_BYTES};
     use std::io::Read;
-    let link = link.clone();
-    thread("activity", move || {
-        let path = data_dir().join("activity.json");
-        let feed = (|| -> std::io::Result<Feed> {
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Feed::default()),
-                Err(e) => return Err(e),
-            };
-            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_BYTES as u64 {
-                return Ok(Feed::unavailable());
-            }
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)?.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-            if bytes.len() > MAX_BYTES {
-                return Ok(Feed::unavailable());
-            }
-            Ok(std::str::from_utf8(&bytes).ok().and_then(|text| Feed::parse(text).ok()).unwrap_or_else(Feed::unavailable))
-        })()
-        .unwrap_or_else(|_| Feed::unavailable());
-        link.send(Msg::Activity(feed));
-    });
+    let path = data_dir().join("activity.json");
+    (|| -> std::io::Result<Feed> {
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Feed::default()),
+            Err(e) => return Err(e),
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_BYTES as u64 {
+            return Ok(Feed::unavailable());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_BYTES {
+            return Ok(Feed::unavailable());
+        }
+        Ok(std::str::from_utf8(&bytes).ok().and_then(|text| Feed::parse(text).ok()).unwrap_or_else(Feed::unavailable))
+    })()
+    .unwrap_or_else(|_| Feed::unavailable())
 }
 
 /// Opt-in metadata only; one bounded scan at a time, away from the drawing thread.
@@ -508,44 +537,49 @@ pub fn sessions(link: &Link) {
 }
 pub fn team(link: &Link) {
     let link = link.clone();
-    thread("team-tasks", move || {
-        let mut notes = Vec::new();
-        let mut board = match os::team::manual_read() {
-            Ok(board) => board,
-            Err(error) => {
-                notes.push(format!("Tarefas pessoais indisponíveis: {error}"));
-                smooth_core::team::Board::default()
-            }
-        };
-        let published = os::team::read();
-        if published.tasks.is_empty() && !published.note.is_empty() { notes.push(published.note); }
-        let mut reserved = false;
-        let mut capped = false;
-        for task in published.tasks {
-            if task.id.starts_with("manual-") {
-                // Our prior Markdown export may repeat personal rows. It never becomes their source.
-                if !board.tasks.iter().any(|row| row.id == task.id) { reserved = true; }
-                continue;
-            }
-            if board.tasks.iter().any(|row| row.id == task.id) { continue; }
-            if board.tasks.len() >= smooth_core::team::MAX_TASKS { capped = true; break; }
-            board.tasks.push(task);
+    thread("team-tasks", move || link.send(Msg::Team(team_board())));
+}
+pub fn routine(link: &Link, routine: smooth_core::routines::Routine) {
+    let link = link.clone();
+    thread("routine", move || link.send(Msg::RoutineSummary(routine, team_board())));
+}
+fn team_board() -> smooth_core::team::Board {
+    let mut notes = Vec::new();
+    let mut board = match os::team::manual_read() {
+        Ok(board) => board,
+        Err(error) => {
+            notes.push(format!("Tarefas pessoais indisponíveis: {error}"));
+            smooth_core::team::Board::default()
         }
-        for task in os::team_sources::claude_tasks() {
-            if task.id.starts_with("manual-") { reserved = true; continue; }
-            if let Some(at) = board.tasks.iter().position(|row| row.id == task.id) {
-                // Markdown can contain a prior export. The live structured source wins.
-                board.tasks[at] = task;
-                continue;
-            }
-            if board.tasks.len() >= smooth_core::team::MAX_TASKS { capped = true; break; }
-            board.tasks.push(task);
+    };
+    let published = os::team::read();
+    if published.tasks.is_empty() && !published.note.is_empty() { notes.push(published.note); }
+    let mut reserved = false;
+    let mut capped = false;
+    for task in published.tasks {
+        if task.id.starts_with("manual-") {
+            // Our prior Markdown export may repeat personal rows. It never becomes their source.
+            if !board.tasks.iter().any(|row| row.id == task.id) { reserved = true; }
+            continue;
         }
-        if reserved { notes.push("IDs pessoais vindos de uma publicação externa foram ignorados".into()); }
-        if capped { notes.push("O quadro atingiu o limite de tarefas por leitura".into()); }
-        board.note = notes.join(" · ");
-        link.send(Msg::Team(board));
-    });
+        if board.tasks.iter().any(|row| row.id == task.id) { continue; }
+        if board.tasks.len() >= smooth_core::team::MAX_TASKS { capped = true; break; }
+        board.tasks.push(task);
+    }
+    for task in os::team_sources::claude_tasks() {
+        if task.id.starts_with("manual-") { reserved = true; continue; }
+        if let Some(at) = board.tasks.iter().position(|row| row.id == task.id) {
+            // Markdown can contain a prior export. The live structured source wins.
+            board.tasks[at] = task;
+            continue;
+        }
+        if board.tasks.len() >= smooth_core::team::MAX_TASKS { capped = true; break; }
+        board.tasks.push(task);
+    }
+    if reserved { notes.push("IDs pessoais vindos de uma publicação externa foram ignorados".into()); }
+    if capped { notes.push("O quadro atingiu o limite de tarefas por leitura".into()); }
+    board.note = notes.join(" · ");
+    board
 }
 pub fn export_team(link: &Link, board: smooth_core::team::Board) {
     let link = link.clone();
@@ -555,10 +589,10 @@ pub fn council(link: &Link, generation: u64) {
     let link = link.clone();
     thread("council-read", move || link.send(Msg::Council(generation, os::council::import_reviews())));
 }
-pub fn agent_command(link: &Link, cli: PathBuf, session: smooth_core::sessions::Session, prompt: String) {
+pub fn agent_command(link: &Link, cli: PathBuf, session: smooth_core::sessions::Session, prompt: String, mode: os::agent_control::Dispatch) {
     let link = link.clone();
     thread("agent-command", move || {
-        let result = os::agent_control::send(&cli, &session, &prompt);
+        let result = os::agent_control::send(&cli, &session, &prompt, mode);
         link.send(Msg::AgentDelivery(session.provider, session.id, result));
     });
 }

@@ -228,19 +228,38 @@ mod tests {
     /// Reads the sources, so that no text of the interface is forgotten.
     #[test]
     fn everything_has_a_translation() {
-        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
-            for f in std::fs::read_dir(dir).unwrap().flatten() {
+        use std::path::{Path, PathBuf};
+
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let f = entry.unwrap();
                 if f.path().is_dir() {
                     walk(&f.path(), out);
                 } else if f.path().extension().is_some_and(|e| e == "rs") {
                     let s = std::fs::read_to_string(f.path()).unwrap();
-                    out.extend(s.split("tr(\"").skip(1).filter_map(|t| Some(t[..t.find("\")")?].to_string())));
+                    // Only a call to tr, not the suffix of another identifier such as push_str.
+                    for (at, prefix) in s.match_indices("tr(\"") {
+                        if s[..at].chars().next_back().is_some_and(|c| c == '_' || c.is_alphanumeric()) {
+                            continue;
+                        }
+                        let (key, _) = s[at + prefix.len()..].split_once("\")").expect("unterminated translation key");
+                        out.push(key.to_owned());
+                    }
                 }
             }
         }
+        // Cross-built harnesses cannot use the build container's manifest path on Windows.
+        // Require the matching source in the crate or workspace used to launch the harness.
+        let cwd = std::env::current_dir().unwrap();
+        let src = std::env::var_os("CARGO_MANIFEST_DIR")
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([cwd.join("crates/shell"), cwd, PathBuf::from(env!("CARGO_MANIFEST_DIR"))])
+            .map(|root| root.join("src"))
+            .find(|dir| std::fs::read_to_string(dir.join("search.rs")).is_ok_and(|s| s.lines().eq(include_str!("search.rs").lines())))
+            .expect("run the harness from its matching workspace or crates/shell directory");
         let mut all: Vec<String> = PAGES.iter().map(|p| p.0.to_string()).collect();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
-        all.retain(|t| !t.contains("\").skip"));
+        walk(&src, &mut all);
         assert!(all.len() > 300);
         let missing: Vec<_> = all.iter().filter(|t| !smooth_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");

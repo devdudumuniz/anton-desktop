@@ -42,6 +42,7 @@ pub enum Ev {
     Lost,
     Wheel(isize, i32, i32, i32),
     Key(u16),
+    TalkKey(bool),
     Char(char),
     Ime(Ime),
     Active(isize, bool),
@@ -187,6 +188,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return LRESULT(1);
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_KEYUP | WM_KEYDOWN if w.0 as u16 == VK_F8.0 => {
+                if m == WM_KEYUP || l.0 & (1 << 30) == 0 {
+                    push(Ev::TalkKey(m == WM_KEYDOWN));
+                }
+                return LRESULT(0);
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 // Keys consumed by an input method arrive as VK_PROCESSKEY; do not fire shell shortcuts for them.
                 if w.0 as u16 != VK_PROCESSKEY.0 {

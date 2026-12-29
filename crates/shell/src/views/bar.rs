@@ -14,7 +14,8 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 /// Resting content shares the app dock's height and edge alignment.
 pub const PILL_H: f32 = H;
-pub const ANTON_CONTROLS_W: f32 = 80.0;
+/// Voice capsule (96), independent agents button (30), gaps and padding.
+pub const ANTON_CONTROLS_W: f32 = 144.0;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -88,14 +89,17 @@ pub fn draw(ui: &mut Ui, i: Island) {
 fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
     match i {
-        Island::Resources if s.mem_total > 0 => format!("{} {}, {} {}", tr("Processor"), percent(s.cpu), tr("Memory"), percent(s.mem_used as f32 / s.mem_total as f32)),
+        Island::Resources if s.mem_total > 0 => format!("{} {}, {} {}", tr("Processor"), if s.cpu_valid { percent(s.cpu) } else { "—".into() }, tr("Memory"), percent(s.mem_used as f32 / s.mem_total as f32)),
         Island::Resources => tr("Waiting for a sample").into(),
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
-        Island::Cpu => percent(s.cpu),
+        Island::Cpu if s.cpu_valid => percent(s.cpu),
+        Island::Cpu => tr("Waiting for a sample").into(),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
-            DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
+            DiskShows::Activity if d.busy_valid => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
+            DiskShows::Activity => tr("Waiting for a sample").into(),
         }),
+        Island::Network if !s.network_valid => tr("Waiting for a sample").into(),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
@@ -330,9 +334,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let sampled = st.stats.mem_total > 0;
             f.icon(g::CPU, 24.0, c.dim);
             f.gap(5.0);
-            f.sized(&if sampled { percent(st.stats.cpu) } else { "—".into() }, "100%", 13.0, 600, c.text);
+            f.sized(&if st.stats.cpu_valid { percent(st.stats.cpu) } else { "—".into() }, "100%", 13.0, 600, c.text);
             f.gap(12.0);
-            f.icon(g::MEMORY, 24.0, c.dim);
+            f.add(26.0, |ui, r| ui.p.ram(r.center(24.0, 24.0), c.dim));
             f.gap(5.0);
             let memory = if sampled { percent(st.stats.mem_used as f32 / st.stats.mem_total as f32) } else { "—".into() };
             f.sized(&memory, "100%", 13.0, 600, c.text);
@@ -350,7 +354,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let v = st.stats.cpu;
             f.icon(g::CPU, 15.0, c.dim);
             f.gap(7.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
+            f.sized(&if st.stats.cpu_valid { percent(v) } else { "—".into() }, "88%", 13.0, 600, c.text);
             f.gap(8.0);
             f.add(52.0, |ui, r| {
                 let mut h: Vec<f32> = st.cpu.iter().copied().collect();
@@ -374,7 +378,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 DiskShows::Activity => {
                     gauge(f, d.busy, g::DISK);
                     f.gap(8.0);
-                    f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+                    f.sized(&if d.busy_valid { percent(d.busy) } else { "—".into() }, "88%", 13.0, 600, c.text);
                 }
             }
         }
@@ -382,7 +386,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);
                 f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
+                f.sized(&if st.stats.network_valid { speed(v) } else { "—".into() }, "88.8 MB/s", 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
             }
         }
@@ -583,17 +587,36 @@ fn pill_lines(r: Rect) -> (Rect, Rect) {
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     f.gap(7.0);
-    f.add(34.0, |ui, r| {
-        let mode = if st.command_pending { 3 } else { st.voice_orb_mode };
-        let color = match mode { 1 => c.good, 6 => c.warn, _ => c.accent };
-        ui.out.orb = Some(OrbSpec { rect: r.center(28.0, 28.0), mode, color, level: 0.0 });
-        let label = if st.cfg.ai.voice { "Anton · desligar voz" } else { "Anton · ativar voz opcional" };
-        let hit = ui.spot(r.center(34.0, 34.0), label, 17.0, Act::VoiceToggle);
+    f.add(96.0, |ui, r| {
+        let mode = if st.speaking { 5 } else if st.command_pending || st.zuza.sending { 3 }
+            else if st.dialog.control.is_some() || st.dialog.launch.is_some() || st.dialog.desktop_check.is_some() { 4 }
+            else if st.dialog.interrupt.as_ref().is_some_and(|r| r.turn.is_empty()) { 3 }
+            else if st.dialog.confirm.is_some() || st.dialog.zuza_review.is_some() || st.dialog.interrupt.is_some() || st.dialog.check_receipt.is_some() { 8 }
+            else if st.voice_orb_mode == 6 || !st.speech_error.is_empty() { 6 }
+            else if st.voice_orb_mode == 2 { 2 }
+            // A delivered message is not proof of a running turn. These states
+            // come from the mission's correlated, confirmed delivery tracking.
+            else if st.dialog.tracking.iter().any(|t| t.delivery.state() == smooth_core::mission::State::Running) { 4 }
+            else if st.dialog.tracking.iter().any(|t| matches!(t.delivery.state(), smooth_core::mission::State::Sent | smooth_core::mission::State::Received)) { 3 }
+            else if !st.cfg.ai.voice && !st.voice_listening { 7 } else { st.voice_orb_mode };
+        let lilac = smooth_core::color::rgb(if c.dark { 0xc6a3ff } else { 0x7544c4 });
+        let color = match mode { 6 | 8 => c.warn, _ => lilac };
+        let level = match mode { 1 => st.input_level, 5 => st.output_level, _ => 0 } as f32 / 100.0;
+        ui.out.orb = Some(OrbSpec { rect: r.center(r.w, 32.0), mode, color, level });
+        let state = match mode {
+            1 => "ouvindo", 2 => "interpretando", 3 => "aguardando o agente", 4 => "executando",
+            5 => "falando", 6 => "erro", 7 => "microfone desligado", 8 => "aguardando sua decisão", _ => "em repouso",
+        };
+        let voice = if st.voice_listening { "microfone ativo" } else { "microfone inativo" };
+        let action = if st.cfg.ai.voice || st.speaking { "encerrar voz" } else { "ativar voz" };
+        let label = format!("Anton · {state} · {voice} · {action}");
+        let hit = ui.spot(r.center(r.w, 34.0), &label, 17.0, Act::VoiceToggle);
         hit.glow = None;
         hit.alt = Act::Open(What::Settings(Page::Ai));
-        hit.tip = Some(if st.voice_status.is_empty() { "Anton · voz opcional desligada".into() } else { st.voice_status.clone() });
+        let detail = if !st.speech_error.is_empty() { &st.speech_error } else { &st.voice_status };
+        hit.tip = Some(format!("{label}\n{detail}"));
     });
-    f.gap(2.0);
+    f.gap(4.0);
     f.add(30.0, |ui, r| {
         ui.p.icon(g::PERSON, r, 17.0, c.text);
         let hit = ui.spot(r.center(30.0, 32.0), "Agentes e equipe digital", 12.0, Act::Toggle(What::Home));

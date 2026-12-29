@@ -422,8 +422,8 @@ impl Page {
                     self.orb = Some((r, orb));
                 }
                 if let Some((_, orb)) = &mut self.orb {
-                    orb.set(spec.mode, spec.color, cx.motion.reduced, spec.level)?;
                     orb.paused(self.orb_paused)?;
+                    orb.set(spec.mode, spec.color, cx.motion.reduced, spec.level)?;
                 }
             }
             None => if let Some(old) = self.orb.take() { self.drop_part(&old.1.visual); },
@@ -641,6 +641,17 @@ impl Page {
     pub fn pause_orb(&mut self, paused: bool) {
         self.orb_paused = paused;
         if let Some((_, orb)) = &mut self.orb { let _ = orb.paused(paused); }
+    }
+
+    /// Audio samples update a composition property, not the panel's text/layout.
+    pub fn orb_level(&mut self, mode: u8, level: u8) {
+        if self.orb_paused { return; }
+        if let (Some(spec), Some((_, orb))) = (&mut self.out.orb, &mut self.orb) {
+            if spec.mode == mode {
+                spec.level = f32::from(level.min(100)) / 100.0;
+                let _ = orb.audio_level(mode, spec.level);
+            }
+        }
     }
 
     /// What is at a point of the page. Later spots lie on top of earlier ones.

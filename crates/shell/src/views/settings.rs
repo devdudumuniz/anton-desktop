@@ -239,6 +239,10 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Bar => {
+            l.section("Área de trabalho");
+            l.toggle("Fixar CPU e memória", "Mostra o uso do processador e da RAM", cfg.home.desktop_resources, |c| c.home.desktop_resources ^= true);
+            l.toggle("Fixar notícias", "Consulta fontes públicas externas a cada 30 minutos, sem senha", cfg.home.desktop_news, |c| c.home.desktop_news ^= true);
+            l.toggle("Fixar editais e licitações de tecnologia", "Consulta o portal público do PNCP a cada 30 minutos, sem senha", cfg.home.desktop_bids, |c| c.home.desktop_bids ^= true);
             shape(l);
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
@@ -312,6 +316,10 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.section("Uso do computador");
+            l.pick("CPU alta", "Três leituras seguidas", picks!(cfg.alerts.cpu_pressure, alerts.cpu_pressure; "Não" => 0, "80%" => 80, "90%" => 90, "95%" => 95));
+            l.pick("RAM alta", "Memória física em uso", picks!(cfg.alerts.memory_pressure, alerts.memory_pressure; "Não" => 0, "80%" => 80, "90%" => 90, "95%" => 95));
+            l.note("Usa as leituras da barra ou do painel. O alerta volta a ficar disponível quando o uso cai cinco pontos abaixo do limite.");
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();
@@ -358,19 +366,109 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ai => {
             l.section("Sessões e atividade");
+            l.toggle("Fixar agentes na área de trabalho", "Mostra a atividade das fontes habilitadas abaixo", cfg.home.desktop_agents, |c| c.home.desktop_agents ^= true);
             l.toggle(tr("Agent activity"), tr("Reads only the local activity.json feed"), cfg.home.activity, |c| c.home.activity ^= true);
             l.toggle(tr("Local coding sessions"), tr("Codex, Claude and Antigravity metadata; no messages or accounts"), cfg.home.sessions, |c| c.home.sessions ^= true);
             l.toggle("Checklist da equipe digital", "Tarefas publicadas de todos os agentes e projetos, com ou sem sessão", cfg.ai.team_tasks, |c| c.ai.team_tasks ^= true);
             l.button("Tarefas, ideias e conselho", "Checklist geral e avaliação de novas propostas no painel de agentes", "Ver painel", Act::OpenTeamTasks);
             l.section("Comandos por sessão");
-            l.toggle("Executar instruções", "Enviar ao Codex selecionado pelo canal oficial; os gates do agente continuam válidos", cfg.ai.execution, |c| c.ai.execution ^= true);
+            l.toggle("Executar instruções", "Permite envio revisado ao Codex e entre sessões vinculadas do Zuza", cfg.ai.execution, |c| c.ai.execution ^= true);
             l.field("Codex instalado", "Caminho de codex.exe com app-server proxy", Field::CodexCli, "C:\\…\\codex.exe");
-            l.note("Claude Code e Antigravity: abertura do aplicativo disponível. O envio depende de um canal oficial conectado.");
+            l.note("Claude Code e Antigravity abrem o aplicativo local. Para enviar pelo Zuza, escolha uma sessão vinculada e use “Ver agente”.");
+            l.section("Zuza · dispositivo e projeto");
+            {
+                use crate::zuza::Action;
+                let z = &st.zuza;
+                if z.connected() {
+                    l.button("Dispositivo conectado", "Esquece a sessão local e a conversa privada", "Desconectar", Act::Zuza(Action::Disconnect));
+                    l.field("Organização", "Identificador UUID atribuído pelo Zuza", Field::ZuzaTenant, "UUID da organização");
+                    l.field("Projeto", "Use a chave exata do projeto autorizado", Field::ZuzaProject, "Chave do projeto");
+                    l.button("Catálogo de sessões", "Consulta os metadados do projeto informado", "Carregar", Act::Zuza(Action::Load));
+                    if !z.project.is_empty() {
+                        l.button(&z.project, "Escolher uma conversa vinculada", "Ver sessões", Act::Zuza(Action::Browse));
+                    }
+                    if cfg.ai.team_tasks {
+                        l.field("Espaço da equipe", "UUID do espaço de trabalho do Zuza", Field::ZuzaWorkspace, "UUID do espaço");
+                        l.button("Tarefas do Zuza", "Consulta os agentes e as tarefas de todo o espaço", "Consultar", Act::Zuza(Action::LoadTasks));
+                        if z.task_read_at.is_some() {
+                            l.button("Checklist conectada", "Retirar a lista do Zuza do painel e limpar o diálogo", "Remover", Act::Zuza(Action::ClearTasks));
+                        }
+                        l.note("Consulta manual. Os títulos e estados ficam em memória e não entram no todo.md.");
+                    }
+                } else if z.pairing() {
+                    l.button("Pareamento em curso", "Confira o dispositivo no Zuza", "Cancelar", Act::Zuza(Action::Disconnect));
+                } else if let Some(host) = smooth_platform::zuza::pairing_host() {
+                    l.note(&format!("Opcional. Gere um código em Dispositivos no Zuza. A conexão usa {host} e exige aprovação lá. A sessão tem as permissões da conta. O Anton filtra o projeto escolhido."));
+                    l.field("Código de pareamento", "Temporário, mantido somente em memória", Field::ZuzaCode, "Código de 8 caracteres");
+                    l.button("Conectar esta sessão", "Ao bloquear o Windows, a conexão local será encerrada", "Parear", Act::Zuza(Action::Pair));
+                } else {
+                    l.note("Esta edição não tem um servidor do Zuza configurado. O pareamento está desativado.");
+                }
+                if !z.status.is_empty() { l.note(&z.status); }
+            }
+            l.section("Preferências por projeto");
+            l.toggle("Modo privado", "Ignora preferências e aliases. Preserva as tarefas e os avisos.", cfg.ai.private_conversation, |c| c.ai.private_conversation ^= true);
+            if !cfg.ai.private_conversation {
+                l.note("No painel, escreva “Prefira Codex para o projeto Aurora” ou “Defina o alias Farol para o projeto Aurora”. Use “Liste preferências” para consultar e “Esqueça o alias Farol” para remover.");
+            }
             l.section("Voz opcional");
-            l.toggle("Ouvir neste computador", "Reconhecimento local do Windows; sem downloads extras ou serviço adicional", cfg.ai.voice, |c| c.ai.voice ^= true);
-            l.field("Palavra de ativação", "Diga a palavra antes da instrução; vazio permite ditado direto", Field::WakeWord, "Anton");
-            l.toggle("Enviar a fala reconhecida", "Desligado: a fala fica como rascunho para revisão", cfg.ai.voice_send, |c| c.ai.voice_send ^= true);
+            l.toggle("Whisper local", "Usar a instalação do Zuza em vez do SAPI. Sem downloads.", cfg.ai.whisper, |c| {
+                c.ai.whisper ^= true;
+                c.ai.voice = false;
+                c.ai.push_to_talk = false;
+            });
+            if cfg.ai.whisper {
+                l.field("Whisper CPU", "Executável local de uma instalação confiável", Field::WhisperCli, "C:\\…\\whisper-cli.exe");
+                l.field("Modelo em português", "Arquivo multilíngue instalado", Field::WhisperModel, "C:\\…\\ggml-small-q5_1.bin");
+                l.note("Cada frase usa o programa escolhido. Alterar os caminhos desliga a escuta e a tecla F8.");
+            }
+            l.toggle("Ouvir neste computador", "Usa um reconhecedor local pt-BR já instalado", cfg.ai.voice, |c| c.ai.voice ^= true);
+            l.field("Frase de ativação", "Diga a frase junto com o pedido. Vazio permite ditado direto.", Field::WakeWord, "Anton");
+            l.toggle("Conversa contínua", "Aceitar a próxima frase por 30 s após a ativação", cfg.ai.continuous, |c| c.ai.continuous ^= true);
+            if !cfg.ai.whisper {
+                l.toggle("Prévia do ditado", "Mostrar a fala parcial do SAPI no painel sem enviá-la", cfg.ai.voice_preview, |c| c.ai.voice_preview ^= true);
+            }
+            l.toggle("Pressionar para falar", "Com escuta desligada, segure F8 no painel para ditar", cfg.ai.push_to_talk, |c| c.ai.push_to_talk ^= true);
+            l.toggle("Responder a consultas locais", "Desligado, apenas dita. Instruções externas exigem revisão.", cfg.ai.voice_send, |c| c.ai.voice_send ^= true);
+            if cfg.ai.voice_send {
+                l.toggle("Organizar por voz", "Criar itens pessoais, controlar o timer, agendar resumos e avisos", cfg.ai.voice_organizer, |c| c.ai.voice_organizer ^= true);
+            }
             if !st.voice_status.is_empty() { l.note(&st.voice_status); }
+            l.section("Arquivos locais");
+            l.button("Resumo de documento", "Um TXT ou Markdown de até 256 KiB", "Escolher", Act::ChooseDocument(crate::documents::Source::Text));
+            l.button("Contexto VESTA", "Consultar uma exportação JSON do Atlas", "Escolher", Act::ChooseDocument(crate::documents::Source::Vesta));
+            l.note("A escolha vale para um arquivo. O resultado fica na conversa local, sem envio aos agentes. Não selecione dados sensíveis.");
+            l.section("Especialistas e habilidades");
+            l.field("Catálogos da equipe", "Pasta local dos catálogos de agentes e habilidades", Field::SpecialistRoot, "Desativado");
+            l.note("Peça “Liste especialistas” ou “Qual especialista para redes?”. Apague o caminho para desativar.");
+            l.section("Resumo e acompanhamento");
+            l.toggle("Só decisões e impedimentos", "Outros avisos dos agentes ficam no painel. Alarmes pessoais continuam ativos.", cfg.ai.decisions_only, |c| c.ai.decisions_only ^= true);
+            l.note("Experimente “Criar alarme para amanhã às 07:30”, “Listar lembretes” ou “Adiar lembrete 1 por 10 minutos”.");
+            l.note("Os avisos dependem do Anton aberto. No horário de silêncio, consulte o painel.");
+            if let Some(routine) = &cfg.ai.routine {
+                let mut current = Some(routine.clone());
+                if let Some(info) = smooth_core::routines::command("consultar rotina", &mut current) { l.note(&info); }
+                l.toggle("Ativar resumo agendado", "O Anton precisa estar aberto e com acesso à checklist", routine.enabled, |c| {
+                    if let Some(r) = &mut c.ai.routine { r.enabled ^= true; }
+                });
+            } else {
+                l.note("No painel, peça “Todo dia útil, resuma minhas pendências às 09:00”.");
+            }
+            l.note("Para acompanhar uma sessão selecionada, peça “Avise quando o Codex terminar”. Consulte com “Meus avisos”.");
+            l.section("Respostas faladas");
+            l.toggle("Ler respostas em voz alta", "Permite ler informações da equipe em português neste computador", cfg.ai.read_aloud, |c| c.ai.read_aloud ^= true);
+            if cfg.ai.read_aloud {
+                l.pick("Voz local", "Ordem das vozes pt-BR instaladas", picks!(cfg.ai.speech_voice, ai.speech_voice; "1" => 0, "2" => 1, "3" => 2));
+                l.pick("Velocidade", "", picks!(cfg.ai.speech_rate, ai.speech_rate; "Lenta" => -2, "Normal" => 0, "Rápida" => 2));
+                l.pick("Volume da leitura", "", picks!(cfg.ai.speech_volume, ai.speech_volume; "25%" => 25, "50%" => 50, "75%" => 75, "100%" => 100));
+                l.toggle("Mais detalhes", "Incluir os itens da resposta na leitura", cfg.ai.detailed_speech, |c| c.ai.detailed_speech ^= true);
+                l.toggle("Horário de silêncio", "Pausar a leitura no intervalo local escolhido", cfg.ai.quiet_nights, |c| c.ai.quiet_nights ^= true);
+                if cfg.ai.quiet_nights {
+                    l.pick("Silenciar às", "", picks!(cfg.ai.quiet_start, ai.quiet_start; "20h" => 20, "21h" => 21, "22h" => 22, "23h" => 23, "0h" => 0));
+                    l.pick("Voltar a falar às", "", picks!(cfg.ai.quiet_end, ai.quiet_end; "6h" => 6, "7h" => 7, "8h" => 8, "9h" => 9, "10h" => 10));
+                }
+                if !st.speech_error.is_empty() { l.note(&st.speech_error); }
+            }
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),

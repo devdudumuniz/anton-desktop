@@ -1,11 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod assistant;
+mod chat;
 mod clips;
+mod documents;
+mod desktop;
+mod personal;
 mod drop;
 mod guard;
 mod icons;
 mod input;
+mod interrupt;
 mod install;
 mod jobs;
 mod layout;
@@ -20,7 +26,9 @@ mod ui;
 mod uia;
 mod update;
 mod views;
+mod watch;
 mod win;
+mod zuza;
 
 use smooth_platform::{taskbar, util, wins};
 use std::time::{Duration, Instant};
