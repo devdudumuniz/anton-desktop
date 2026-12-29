@@ -38,6 +38,8 @@ pub struct Sound {
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
+    /// Assistant request: don't unmute an endpoint, and report a real readback.
+    CheckedVolume(u8, Sender<String>),
     Volume(f32),
     /// Change by hundredths.
     Step(i32),
@@ -252,6 +254,17 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         open = Some((d, v, id.clone()));
                     }
                 }
+            }
+            if let Cmd::CheckedVolume(level, reply) = &next {
+                let observation = open.as_ref().and_then(|(_, v, _)| {
+                    if *level > 100 { return None; }
+                    v.SetMasterVolumeLevelScalar(*level as f32 / 100.0, std::ptr::null()).ok()?;
+                    let actual = (v.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32;
+                    let muted = v.GetMute().ok()?.as_bool();
+                    let suffix = if muted { " A saída continua sem som." } else { "" };
+                    Some(format!("Volume solicitado em {level}%. O Windows indica {actual}%.{suffix}"))
+                });
+                let _ = reply.send(observation.unwrap_or_else(|| "Não consegui confirmar o volume no dispositivo de saída.".into()));
             }
             if let Some((d, v, _)) = &open {
                 match &next {
