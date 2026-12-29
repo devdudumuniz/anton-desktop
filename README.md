@@ -4,7 +4,7 @@ Um dock leve para Windows 11 e um painel local para acompanhar seus agentes de I
 
 O produto está em desenvolvimento. Funcionalidades compiladas, testes automatizados e observações no Windows têm evidências separadas; uma compilação não equivale a uma homologação visual. [Validação observada da 0.7.0 e pendências](docs/VALIDATION-0.7.0.md).
 
-A fonte **0.7.1** abaixo é uma candidata compilada e ainda **não ativada**. A instalação em uso permanece na 0.7.0. [Resultados e pendências da candidata](docs/VALIDATION-0.7.1.md).
+A versão **0.8.1** está em validação no Windows. O [quadro de aceite do assistente](docs/ANTON-ASSISTANT.md) distingue o que existe no código e o que ainda precisa de integração ou prova. A [versão 0.7.1](docs/VALIDATION-0.7.1.md) tem um registro separado.
 
 ## Recursos disponíveis
 
@@ -23,11 +23,15 @@ As abas **Tarefas, Ideias e Conselho** separam a checklist global da avaliação
 
 O painel é dedicado aos agentes: sessões, tarefas pendentes/concluídas e instruções. O menu **IA** reúne atividade, descoberta de sessões, tarefas, comandos, consumo e voz. `team.json` ou `todo.md` publicam tarefas; registros estruturados do Claude Code podem ser incorporados com opt-in. A lista é exportada para `todo.md`, preservando conteúdo humano externo ao bloco gerenciado. [Contrato e exemplos](docs/ANTON-AGENTS.md).
 
-Os botões **Continuar**, **Me entregue status** e **Enviar** usam o proxy oficial do Codex para uma sessão já carregada e só confirmam entrega após ACK. No host de desenvolvimento, o teste de conexão falhou com erro de socket 10050; a entrega a uma sessão real permanece bloqueada. Claude Code e Antigravity mantêm abertura do aplicativo; envio direto ainda não está integrado.
+Na 0.8.1, **Conversar** processa perguntas e prepara instruções para revisão. **Continuar** e **Me entregue status** são atalhos explícitos. O canal do Codex depende de uma sessão já carregada. O teste anterior de conexão ao proxy falhou com erro de socket 10050. A entrega a uma sessão real continua sem comprovação. Claude Code e Antigravity permitem abrir o aplicativo e ainda precisam de integração para envio direto.
 
-Voz é um adicional desligado por padrão, dentro do processo do Anton: não há serviço Windows, modelos extras nem downloads automáticos. O adaptador offline depende de um reconhecedor Microsoft SAPI pt-BR já instalado. O host possui somente o reconhecedor OneCore, portanto wake word e conversa falada não estão homologados. As APIs de áudio realtime dos agentes também não foram apresentadas como integração concluída.
+Na 0.8.1, **Configurações → IA** reúne o pareamento opcional do **Zuza** em edições com servidor configurado, a consulta aos catálogos locais da equipe e o controle dos avisos. A checklist pode incluir tarefas de um espaço autorizado em modo de consulta. **Executar e revisar** vincula a revisão ao resultado do executor e ao SHA do commit na mesma colaboração. A agenda inclui lembretes e alarmes locais. O envio e a revisão ainda precisam de validação com agentes reais. Veja o [guia de uso e a matriz de validação](docs/ANTON-ASSISTANT.md).
 
-[Widgets próprios para a área de trabalho, notícias e oportunidades](docs/OWN-WIDGETS.md) também estão planejados. Widgets na tela de bloqueio exigem um provider Windows próprio, além do aplicativo portátil.
+Em **IA → Arquivos locais**, a versão 0.8.1 também inclui consulta de exportações JSON do VESTA e resumo por trechos de um TXT ou Markdown selecionado. Essas consultas ainda não foram validadas com o seletor do Windows.
+
+**Voz** é opcional e vem desligada. O Anton usa SAPI pt-BR ou uma instalação local de whisper.cpp escolhida pelo usuário. No segundo caso, inicia o executável a cada frase. Não instala serviço nem baixa modelos. Neste computador, a inspeção encontrou OneCore e uma voz de leitura em português. Não encontrou reconhecedor SAPI clássico nem os componentes locais nos caminhos padrão do Zuza. A ativação falada e a conversa por voz aguardam validação.
+
+Os [widgets de CPU e memória, equipe, notícias e editais](docs/OWN-WIDGETS.md) podem ser fixados na área de trabalho. Widgets na tela de bloqueio exigem um provider Windows próprio, além do aplicativo portátil.
 
 ## Executar e configurar
 

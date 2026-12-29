@@ -1,10 +1,10 @@
 # Sessões locais no card de atividade
 
-O catálogo de sessões integra a instalação Anton **0.7.0** em uso. A evolução **0.7.1** foi compilada, mas ainda não foi ativada nem homologada visualmente. As evidências e limites estão em [0.7.0](VALIDATION-0.7.0.md) e [candidata 0.7.1](VALIDATION-0.7.1.md). O launcher compartilhado e as admissões estão congelados para a coordenação; não iniciar novos jobs por este documento.
+O catálogo do Anton **0.8.1** separa sessões em execução de sessões que aguardam uma decisão. Os registros da [0.7.0](VALIDATION-0.7.0.md) e da [0.7.1](VALIDATION-0.7.1.md) documentam versões anteriores.
 
-O painel apresenta sessões, estado observado, filtro por aplicativo e paginação. O feed explícito de tarefas `activity.json` permanece compatível. As sessões são descobertas somente quando a opção **IA → Sessões locais de programação** estiver ligada e o painel estiver aberto. A descoberta é desligada por padrão nas instalações novas; preferências existentes são preservadas. Desligar a opção limpa o catálogo, o filtro e a página; respostas atrasadas de uma leitura não o reativam.
+O painel apresenta sessões, estado observado, filtro por aplicativo e paginação. O feed explícito de tarefas `activity.json` permanece compatível. As sessões são descobertas somente quando a opção **IA → Sessões locais de programação** estiver ligada e o painel estiver aberto ou o widget de equipe estiver visível. A descoberta é desligada por padrão nas instalações novas; preferências existentes são preservadas. Desligar a opção limpa o catálogo, o filtro e a página; respostas atrasadas de uma leitura não o reativam.
 
-Após a candidata ser homologada, a opção equivalente no perfil será:
+Para ativar a descoberta no perfil, use a opção abaixo.
 
 ```toml
 [home]
@@ -21,7 +21,7 @@ Uma janela ausente ou uma ativação recusada informa falha. O fallback não exe
 
 ## O que significa o estado
 
-- **Trabalhando:** marcador explícito recente de início de turno, sem conclusão posterior observada. Para Codex, exige também writer lock ocupado. Um lock ocupado sozinho não significa trabalho.
+- **Trabalhando:** início confirmado e recente ou progresso recente do mesmo turno, sem conclusão posterior observada. Para Codex, exige também writer lock ocupado. Um lock ocupado sozinho não significa trabalho.
 - **Aguardando:** marcador explícito reconhecido de espera/aprovação, também sujeito a validade; não é inferido de silêncio.
 - **Atividade recente:** atualização ou evento recente, sem prova suficiente de trabalho em execução.
 - **Em repouso:** conclusão explícita observada.
@@ -31,7 +31,7 @@ O reconhecimento de eventos depende da versão do aplicativo. As leituras limita
 
 ## Custo e privacidade
 
-Sem dependências adicionais, serviço, tarefa agendada, API de modelo ou tráfego de rede na coleta. A leitura roda fora da interface, uma por vez, a cada cinco segundos enquanto o painel estiver aberto, com cache de metadados, até 8 MiB por varredura, até 32 rollouts Codex dos últimos três dias e até 64 entradas finais. Esses limites protegem recursos locais e não representam cotas de IA. As medições de CPU/RAM da 0.6.3 não são um benchmark desta candidata.
+Sem dependências adicionais, serviço, tarefa agendada, API de modelo ou tráfego de rede na coleta. A leitura roda fora da interface, uma por vez, a cada cinco segundos enquanto o painel estiver aberto, com cache de metadados, até 8 MiB por varredura, até 32 rollouts Codex dos últimos três dias e até 64 entradas finais. O widget da equipe também atualiza o catálogo a cada 15 segundos quando visível. No Codex, o Anton busca a marca de início de um turno em trechos de até 2,5 MiB, respeitando os 8 MiB por varredura. A busca examina até 16 MiB por registro carregado recentemente e pode levar vários ciclos. Eventos do mesmo turno prolongam a indicação de trabalho por até dois minutos. Um registro aberto ou uma contagem de tokens isolada não bastam. O fim ou a interrupção do turno encerram a indicação. As medições de CPU/RAM da 0.6.3 não são um benchmark desta candidata.
 
 Faixas limitadas de JSONL Codex/Claude são lidas para extrair campos permitidos; campos de mensagens, prompts, raciocínio e ferramentas são ignorados pelo parser. Não há exportação ou persistência desse conteúdo. O Antigravity usa nomes/horários: corpos de bancos, transcripts e artefatos não são abertos. Diretórios/arquivos redirecionados são recusados. Rótulos são texto simples e nunca viram comandos ou destinos. Não publicar índices, IDs, títulos reais ou screenshots privados em fixtures ou commits.
 
