@@ -32,16 +32,52 @@ impl Provider {
 pub enum Status {
     Working,
     Waiting,
+    Approval,
+    Reviewing,
+    Blocked,
+    TurnEnded,
+    Interrupted,
+    Failed,
     Recent,
     Idle,
     #[default]
     Unknown,
 }
 impl Status {
+    pub fn waiting(self) -> bool {
+        matches!(self, Self::Waiting | Self::Approval | Self::Blocked)
+    }
+    pub fn running(self) -> bool {
+        matches!(self, Self::Working | Self::Reviewing)
+    }
+    pub fn open_turn(self) -> bool {
+        self.waiting() || self.running()
+    }
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Working => "Em andamento",
+            Self::Waiting => "Aguarda resposta",
+            Self::Approval => "Aguarda aprovação",
+            Self::Reviewing => "Em revisão",
+            Self::Blocked => "Bloqueada",
+            Self::TurnEnded => "Turno concluído",
+            Self::Interrupted => "Interrompida",
+            Self::Failed => "Falha no turno",
+            Self::Recent => "Atividade recente",
+            Self::Idle => "Inativa",
+            Self::Unknown => "Sem confirmação",
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Working => "Working",
             Self::Waiting => "Waiting",
+            Self::Approval => "Awaiting approval",
+            Self::Reviewing => "In review",
+            Self::Blocked => "Blocked",
+            Self::TurnEnded => "Turn completed",
+            Self::Interrupted => "Interrupted",
+            Self::Failed => "Turn failed",
             Self::Recent => "Recent activity",
             Self::Idle => "Idle",
             Self::Unknown => "Unknown",
@@ -50,10 +86,10 @@ impl Status {
     /// Work that needs a person comes first. Recency is not proof of a running turn.
     pub fn rank(self) -> u8 {
         match self {
-            Self::Waiting => 0,
-            Self::Working => 1,
+            Self::Waiting | Self::Approval | Self::Blocked => 0,
+            Self::Working | Self::Reviewing => 1,
             Self::Recent => 2,
-            Self::Idle => 3,
+            Self::Idle | Self::TurnEnded | Self::Interrupted | Self::Failed => 3,
             Self::Unknown => 4,
         }
     }
@@ -69,6 +105,19 @@ pub struct Session {
     pub updated_at: i64,
     /// True only when this source has a supported route to this specific session.
     pub exact_open: bool,
+}
+
+impl Session {
+    /// Index fallbacks contain an abbreviated ID. Keep identifiers for routing only.
+    pub fn display_title(&self) -> &str {
+        let short = self.id.get(..8).unwrap_or(&self.id);
+        for value in [self.title.trim(), self.project.trim()] {
+            if value.is_empty() || uuid(value) || value == self.id || value == short { continue; }
+            if !short.is_empty() && value.ends_with(short) && value.starts_with(self.provider.name()) { continue; }
+            return value;
+        }
+        "Conversa sem título"
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -249,11 +298,19 @@ struct EventFields {
 struct EventPayload {
     #[serde(default, rename = "type")]
     kind: String,
+    #[serde(default)]
+    turn_id: Option<String>,
 }
 
 /// Only explicit lifecycle markers establish Working, Waiting or Idle. Item/token events mean
 /// Recent and must not overwrite an independently observed unfinished turn in the scanner.
 pub fn event_line(line: &str) -> Option<Event> {
+    event_with_turn(line).map(|(event, _)| event)
+}
+
+/// A validated correlation key for a lifecycle boundary or a progress item.
+/// Usage counters and free-form content are never proof of a running turn.
+pub fn event_with_turn(line: &str) -> Option<(Event, Option<String>)> {
     if line.len() > MAX_LINE_BYTES {
         return None;
     }
@@ -261,18 +318,35 @@ pub fn event_line(line: &str) -> Option<Event> {
     let kind = if row.kind == "event_msg" { row.payload.as_ref()?.kind.as_str() } else { row.kind.as_str() };
     let status = match kind {
         "task_started" | "turn_started" | "turn.started" => Status::Working,
-        "task_complete" | "task_completed" | "turn_complete" | "turn_completed" | "turn.completed" | "turn_aborted" | "task_failed" | "turn.failed" => Status::Idle,
-        "approval_requested" | "approval_required" | "waiting_for_input" => Status::Waiting,
+        "task_complete" | "task_completed" | "turn_complete" | "turn_completed" | "turn.completed" => Status::TurnEnded,
+        "turn_aborted" | "turn_interrupted" => Status::Interrupted,
+        "task_failed" | "turn_failed" | "turn.failed" => Status::Failed,
+        "approval_requested" | "approval_required" => Status::Approval,
+        "waiting_for_input" => Status::Waiting,
+        "review_started" => Status::Reviewing,
+        "task_blocked" | "turn_blocked" => Status::Blocked,
         "item_started" | "item_completed" | "token_count" | "item.started" | "item.completed" => Status::Recent,
         _ => return None,
     };
-    Some(Event { time: row.timestamp.seconds()?, status })
+    let correlate = status != Status::Recent || matches!(kind, "item_started" | "item_completed" | "item.started" | "item.completed");
+    let turn = row.payload.and_then(|p| p.turn_id).filter(|id| correlate && uuid(id));
+    Some((Event { time: row.timestamp.seconds()?, status }, turn))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     const ID: &str = "00112233-4455-6677-8899-aabbccddeeff";
+
+    #[test]
+    fn progress_correlates_by_uuid_only() {
+        for (kind, id, linked) in [("task_started", ID, true), ("item_completed", ID, true), ("token_count", ID, false), ("item_started", "invalid", false)] {
+            let line = format!(r#"{{"type":"event_msg","timestamp":15,"payload":{{"type":"{kind}","turn_id":"{id}"}}}}"#);
+            let (ev, link) = event_with_turn(&line).unwrap();
+            assert_eq!(link.as_deref(), linked.then_some(ID));
+            assert_eq!(ev.status.running(), kind == "task_started");
+        }
+    }
 
     #[test]
     fn target_is_a_uuid_in_a_fixed_codex_route() {
@@ -326,7 +400,7 @@ mod tests {
 
     #[test]
     fn only_explicit_events_establish_lifecycle_state() {
-        for (kind, status) in [("task_started", Status::Working), ("task_complete", Status::Idle), ("turn_aborted", Status::Idle), ("approval_requested", Status::Waiting), ("item_started", Status::Recent), ("item_completed", Status::Recent), ("token_count", Status::Recent)] {
+        for (kind, status) in [("task_started", Status::Working), ("task_complete", Status::TurnEnded), ("turn_aborted", Status::Interrupted), ("approval_requested", Status::Approval), ("turn.failed", Status::Failed), ("waiting_for_input", Status::Waiting), ("review_started", Status::Reviewing), ("task_blocked", Status::Blocked), ("item_started", Status::Recent), ("item_completed", Status::Recent), ("token_count", Status::Recent)] {
             let line = format!(r#"{{"type":"event_msg","timestamp":"1970-01-01T00:00:10Z","payload":{{"type":"{kind}","message":"not retained","arguments":{{"command":"not retained"}}}}}}"#);
             assert_eq!(event_line(&line), Some(Event { time: 10, status }), "{kind}");
         }
